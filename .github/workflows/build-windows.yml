@@ -1,0 +1,43 @@
+name: build-windows
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.3.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install package and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+          pip install pyinstaller
+      - name: Build one-file exe
+        run: |
+          Set-Content -Path winget_launcher.py -Value @'
+          import sys
+          from phantomdep import main
+          if __name__ == "__main__":
+              sys.exit(main())
+          '@
+          pyinstaller --onefile --name phantomdep winget_launcher.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test - help
+        run: |
+          .\dist\phantomdep.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test - tiny real run
+        run: |
+          .\dist\phantomdep.exe --base-dir fixtures\01-clean-npm\base --head-dir fixtures\01-clean-npm\head --registry-fixtures tests\fixtures\registry --comment-out smoke-comment.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path smoke-comment.md)) { throw "smoke-comment.md not produced" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantomdep-pr-gate-exe
+          path: dist/phantomdep.exe
