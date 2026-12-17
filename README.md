@@ -1,5 +1,7 @@
 # PhantomDep PR Gate 👻 — audit the dependencies a pull request adds
 
+<p align="center"><img src="docs/icon.png" width="120" alt="PhantomDep PR Gate icon"></p>
+
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/RakTikoo/phantomdep-pr-gate)
 
 [![Tests](https://github.com/RakTikoo/phantomdep-pr-gate/actions/workflows/tests.yml/badge.svg)](https://github.com/RakTikoo/phantomdep-pr-gate/actions/workflows/tests.yml)
