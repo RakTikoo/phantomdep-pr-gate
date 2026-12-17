@@ -21,7 +21,10 @@ NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)  # fixed: deterministic ages
 
 
 def registry():
-    return pd.FakeRegistry.from_fixture_dir(REGDIR)
+    # today=NOW: relative fixture dates (created_days_ago) resolve
+    # against the same pinned clock the audits use, so ages in this
+    # suite stay deterministic on any run date.
+    return pd.FakeRegistry.from_fixture_dir(REGDIR, today=NOW)
 
 
 def run_pair(pair):
@@ -817,6 +820,35 @@ class MiscFixTests(unittest.TestCase):
             with open(os.path.join(d, "bad.json"), "w") as fh:
                 json.dump({"ecosystem": "npm", "name": "x", "exists": True,
                            "weekly_downloads": True}, fh)
+            with self.assertRaises(ValueError):
+                pd.FakeRegistry.from_fixture_dir(d)
+
+    def test_newborn_fixtures_never_age_out(self):
+        # The newborn fixtures use relative created_days_ago, so on any
+        # future run date they still resolve to a 3-day-old package —
+        # the demo/CLI path used to rot with the calendar (the fixture
+        # read OK once its hard-coded date passed NEWBORN_DAYS).
+        future = datetime(2035, 6, 1, tzinfo=timezone.utc)
+        reg = pd.FakeRegistry.from_fixture_dir(REGDIR, today=future)
+        for eco, name in (("pypi", "freshpypi-lib"), ("npm", "tiny-new-lib")):
+            info = reg.lookup(eco, name)
+            self.assertTrue(info.exists, name)
+            age = (future - pd._parse_date(info.created)).days
+            self.assertEqual(age, 3, name)
+            self.assertLess(age, pd.NEWBORN_DAYS, name)
+        # The default load (wall clock — the CLI/demo path) resolves
+        # to a newborn right now, too.
+        info = pd.FakeRegistry.from_fixture_dir(REGDIR).lookup(
+            "pypi", "freshpypi-lib")
+        age = (datetime.now(timezone.utc) - pd._parse_date(info.created)).days
+        self.assertLess(age, pd.NEWBORN_DAYS)
+        # created + created_days_ago together are ambiguous: an error.
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "both.json"), "w") as fh:
+                json.dump({"ecosystem": "pypi", "name": "x", "exists": True,
+                           "created": "2026-01-01T00:00:00.000Z",
+                           "created_days_ago": 3}, fh)
             with self.assertRaises(ValueError):
                 pd.FakeRegistry.from_fixture_dir(d)
 

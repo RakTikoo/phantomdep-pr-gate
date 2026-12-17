@@ -39,7 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 try:
     import tomllib  # Python 3.11+
@@ -1114,6 +1114,11 @@ class FakeRegistry:
     Fixture files are type-validated: a malformed fixture (exists not a
     bool, weekly_downloads not an int, unparseable JSON, missing
     ecosystem/name) raises ValueError — a test error, never a silent skip.
+
+    A fixture may give "created_days_ago": N instead of an absolute
+    "created": the loader resolves it against `today` (default: the
+    wall clock) at load time. Newborn fixtures use it so their age —
+    and the NEWBORN verdict — never rots with the calendar.
     """
 
     def __init__(self, data: dict | None = None):
@@ -1126,7 +1131,8 @@ class FakeRegistry:
         return _norm_pypi(name) if eco == "pypi" else name.lower()
 
     @classmethod
-    def from_fixture_dir(cls, directory: str) -> "FakeRegistry":
+    def from_fixture_dir(cls, directory: str,
+                         today: datetime | None = None) -> "FakeRegistry":
         data = {}
         if directory and os.path.isdir(directory):
             for fname in sorted(os.listdir(directory)):
@@ -1161,6 +1167,19 @@ class FakeRegistry:
                 if created is not None and not isinstance(created, str):
                     raise ValueError(
                         f"malformed registry fixture {path}: created must be str or null")
+                days_ago = raw.get("created_days_ago")
+                if days_ago is not None:
+                    if created is not None:
+                        raise ValueError(
+                            f"malformed registry fixture {path}: "
+                            "created and created_days_ago are mutually exclusive")
+                    if type(days_ago) is not int or days_ago < 0:
+                        raise ValueError(
+                            f"malformed registry fixture {path}: "
+                            "created_days_ago must be a non-negative int")
+                    ref = today or datetime.now(timezone.utc)
+                    created = (ref - timedelta(days=days_ago)).isoformat(
+                        timespec="milliseconds").replace("+00:00", "Z")
                 data[(eco, name)] = RegistryInfo(
                     exists=exists, created=created,
                     weekly_downloads=weekly, error=raw.get("error"))

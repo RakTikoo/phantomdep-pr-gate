@@ -2,6 +2,6 @@
   "ecosystem": "pypi",
   "name": "freshpypi-lib",
   "exists": true,
-  "created": "2026-11-07T00:00:00.000Z",
+  "created_days_ago": 3,
   "weekly_downloads": null
 }

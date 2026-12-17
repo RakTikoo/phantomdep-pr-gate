@@ -55,12 +55,12 @@ simulated consumer repo with a fake registry, so they reproduce
 exactly.</p>
 
 <p>The bad simulation adds three dependencies. A real run
-(PhantomDep 0.3.1, 2026-12-17) prints:</p>
+(PhantomDep 0.3.2, 2026-12-17) prints:</p>
 
 <pre><code>$ phantomdep --base-dir fixtures/dogfood-bad/base --head-dir fixtures/dogfood-bad/head --registry-fixtures tests/fixtures/registry
 PhantomDep: 3 added dep(s) audited, 0 non-registry dep(s) skipped, 0 not audited (cap).
 - axios (npm, package.json, section: dependencies): UNUSED | exists=True age=4439d weekly_downloads=48000000 imported=False
-- freshpypi-lib (pypi, requirements.txt, section: requirements): OK | exists=True age=40d weekly_downloads=unknown imported=True
+- freshpypi-lib (pypi, requirements.txt, section: requirements): NEWBORN | exists=True age=3d weekly_downloads=unknown imported=True
 - reqeusts (pypi, requirements.txt, section: requirements): NOT-FOUND, SUSPECT-TYPO, UNUSED | exists=False age=unknown weekly_downloads=unknown imported=False | typo-of: requests (distance 2)
 Exit policy: 1 only if any NOT-FOUND or blocking SUSPECT-TYPO; NEWBORN/LOW-DOWNLOADS/UNUSED/TYPO-LOOKALIKE are warnings (exit 0).
 $ echo $?

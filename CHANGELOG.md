@@ -7,6 +7,11 @@ the GitHub tags/releases on this repo; consumers pin a version with
 ## v0.3.2 — 2026-12-17
 
 - Fixed PyPI project metadata (project links and description text). No functional changes.
+- Registry fixtures can now say `created_days_ago` instead of a
+  hard-coded `created` date (resolved at load time); the two newborn
+  fixtures use it, so the dogfood example reads NEWBORN (3 days) on
+  any run date instead of ageing into OK. Fixture-loading only — no
+  verdict logic or thresholds changed.
 
 ## v0.3.1 — 2026-11-20
 
