@@ -111,6 +111,13 @@ python3 phantomdep.py --base origin/main --head HEAD --live
 
 There is also a [pre-commit](#pre-commit-hook) hook.
 
+**Nix — this repo is a flake** (the command is still `phantomdep`):
+
+```bash
+nix run github:RakTikoo/phantomdep-pr-gate
+nix profile install github:RakTikoo/phantomdep-pr-gate
+```
+
 **For agent users:** this repository ships a `SKILL.md` for AI agents. Install it with `npx skills add RakTikoo/phantomdep-pr-gate`.
 
 ## Quick start (offline-testable mode first)
