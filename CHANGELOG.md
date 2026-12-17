@@ -2,7 +2,11 @@
 
 All notable changes to PhantomDep PR Gate, newest first. Versions are
 the GitHub tags/releases on this repo; consumers pin a version with
-`uses: RakTikoo/phantomdep-pr-gate@v0.3.1`.
+`uses: RakTikoo/phantomdep-pr-gate@v0.3.2`.
+
+## v0.3.2 — 2026-12-17
+
+- Fixed PyPI project metadata (project links and description text). No functional changes.
 
 ## v0.3.1 — 2026-11-20
 

@@ -46,7 +46,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     tomllib = None
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 MAX_MANIFEST_BYTES = 2_000_000
 MAX_DIFF_BYTES = 5_000_000
 MAX_REGISTRY_BYTES = 2_000_000
