@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Measured results — PhantomDep PR Gate by RakTikoo</title>
+<meta name="description" content="PhantomDep PR Gate's own numbers, verified from the repository on 2026-12-17: 122 tests passing with zero network, 25 scenario fixtures plus two dogfood simulations, and the live cross-repo proof from 2026-11-11.">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.55; color: #1a1a1a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.7rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; margin-top: 2rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.92em; }
+  pre { background: #f6f6f6; padding: 0.8rem 1rem; border-radius: 6px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #ccc; padding: 0.35rem 0.7rem; text-align: left; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.9rem; color: #555; }
+  a { color: #0b5cad; }
+</style>
+</head>
+<body>
+
+<h1>Measured results</h1>
+
+<p>These are PhantomDep PR Gate's own numbers, taken from the
+<a href="https://github.com/RakTikoo/phantomdep-pr-gate">repository</a>
+and re-verified by running its test suite on 2026-12-17
+(PhantomDep 0.3.1).</p>
+
+<h2>The test suite</h2>
+
+<pre><code>$ python3 run_tests.py
+Ran 122 tests — OK</code></pre>
+
+<p>The 122 tests run with zero dependencies and zero network:
+registry answers come from a FakeRegistry, and the live-registry
+and pypistats parsing code is tested with a mocked
+<code>urlopen</code> against captured-shape payloads. The suite is
+backed by 25 numbered scenario fixtures in <code>fixtures/</code> —
+clean additions, typos, newborns, unused deps, scoped names,
+version bumps (not additions), removals (not additions), section
+moves, monorepos, <code>requirements.txt</code> includes and include
+cycles, lockfile-only additions, and type-checking-only
+declarations — plus two dogfood simulations of a consumer repo.</p>
+
+<p>Both dogfood simulations were re-run for this page:
+<code>fixtures/dogfood-bad</code> (adds <code>reqeusts</code>, a
+young PyPI package, and <code>axios</code>) exits 1 on the
+<code>NOT-FOUND</code> + <code>SUSPECT-TYPO</code> verdict for
+<code>reqeusts</code>; <code>fixtures/dogfood-clean</code> (adds
+<code>lodash</code> + <code>requests</code>) exits 0 with both deps
+<code>OK</code>.</p>
+
+<h2>The live proof</h2>
+
+<p>The published Action has also run as a real cross-repo consumer,
+proven live on 2026-11-11 in
+<a href="https://github.com/RakTikoo/phantomdep-dogfood">RakTikoo/phantomdep-dogfood</a>:
+clean PR #1 (lodash + requests) passed green with exactly one
+PhantomDep comment, both deps OK, and a later version-bump commit
+updated that same comment in place rather than posting a second
+one; bad PR #2 (the <code>reqeusts</code> typosquat) was blocked as
+designed — red run, exit 1, one comment showing NOT-FOUND +
+SUSPECT-TYPO. Both PRs remain open as evidence. This is a
+self-run proof in the author's own dogfood repository, and it is
+labelled as such — it is not an independent adoption report.</p>
+
+<h2>What is not measured</h2>
+
+<ul>
+  <li><strong>No detection rate on real-world PRs is claimed.</strong> There is no labelled corpus of real pull requests with known phantom dependencies to measure recall against; the fixtures are the project's own and pin the behaviour the verdict policy describes.</li>
+  <li><strong>The typo list is finite.</strong> Typo distance is measured against a built-in list of ~50 popular packages per ecosystem; a typosquat of a package outside that list is caught by the existence check only if the name itself is unregistered — a registered lookalike of an unlisted package can pass.</li>
+  <li><strong>Popularity numbers are point-in-time.</strong> Ages and download counts move; the verdict policy's thresholds (30 days, 1,000 and 10,000 weekly downloads) are stated on the <a href="index.html">index page</a> so a verdict can be re-derived, not just trusted.</li>
+</ul>
+
+<footer>
+  <p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep PR Gate by RakTikoo</a> — free and open source (MIT)</p>
+</footer>
+
+</body>
+</html>

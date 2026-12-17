@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Did a pull request just add a package that doesn't exist? — PhantomDep PR Gate by RakTikoo</title>
+<meta name="description" content="LLMs invent package names, and attackers register them. PhantomDep PR Gate audits only the dependencies a pull request adds — existence, age, downloads, typo distance, and whether the code actually imports them — and posts one markdown comment on the PR.">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.55; color: #1a1a1a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.7rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; margin-top: 2rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.92em; }
+  pre { background: #f6f6f6; padding: 0.8rem 1rem; border-radius: 6px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #ccc; padding: 0.35rem 0.7rem; text-align: left; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.9rem; color: #555; }
+  a { color: #0b5cad; }
+</style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "PhantomDep PR Gate by RakTikoo",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "sameAs": "https://github.com/RakTikoo/phantomdep-pr-gate"
+}
+</script>
+</head>
+<body>
+
+<h1>Did a pull request just add a package that doesn't exist?</h1>
+
+<p><strong>LLMs invent package names.</strong> Ask a model for code
+and it will confidently import a library that sounds right and has
+never existed — and attackers register those invented names, so the
+day someone installs the suggestion, it runs their code. The attack
+has a name, slopsquatting, and the dangerous moment is narrow: the
+pull request that first adds the dependency.</p>
+
+<p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep
+PR Gate</a> has one job: <strong>audit only the dependencies a pull
+request adds</strong>. For each added dependency in
+<code>package.json</code>, <code>requirements.txt</code> or
+<code>pyproject.toml</code>, it checks whether the package exists on
+npm / PyPI at all, how old it is, its weekly downloads, its typo
+distance to popular packages, and whether the code actually imports
+it — then posts one markdown comment on the PR. Version bumps and
+removals are ignored; only additions are audited.</p>
+
+<h2>What it checks on each added dependency</h2>
+
+<table>
+  <tr><th>Check</th><th>Signal</th></tr>
+  <tr><td>Existence</td><td>Is it on npm / PyPI at all? A name that is not found is the slopsquatting signal — and it blocks.</td></tr>
+  <tr><td>Age</td><td>Days since first published; under 30 days is <code>NEWBORN</code>.</td></tr>
+  <tr><td>Weekly downloads</td><td>npm's downloads API; for PyPI, fetched from pypistats in <code>--live</code> mode only — offline it is reported <code>unknown</code>, never fabricated.</td></tr>
+  <tr><td>Typo distance</td><td>Levenshtein distance 1–2 to a built-in list of ~50 popular packages per ecosystem. Established lookalikes such as <code>preact</code> get the warning <code>TYPO-LOOKALIKE</code>, never a block.</td></tr>
+  <tr><td>Actually imported?</td><td>The head tree is grepped for <code>import</code> / <code>require</code> of the package, with a small alias map (<code>scikit-learn</code> → <code>sklearn</code>); an unknown alias is reported <code>imported=unknown</code>, never a false <code>UNUSED</code>.</td></tr>
+</table>
+
+<h2>Install</h2>
+
+<p>The primary route is the GitHub Action — no install at all:</p>
+
+<pre><code>- uses: RakTikoo/phantomdep-pr-gate@v0.3.1</code></pre>
+
+<p>Or the CLI (stdlib only, zero dependencies — nothing else gets
+installed with it):</p>
+
+<pre><code>pip install git+https://github.com/RakTikoo/phantomdep-pr-gate
+phantomdep --base origin/main --head HEAD --live</code></pre>
+
+<p>Without <code>--live</code> and without registry fixtures, every
+registry field is reported as <code>unknown</code> — PhantomDep
+never guesses offline. A pre-commit hook (pre-push stage) is also
+in the <a href="https://github.com/RakTikoo/phantomdep-pr-gate">repository</a>.</p>
+
+<h2>Exit codes</h2>
+
+<table>
+  <tr><th>Exit code</th><th>Meaning</th></tr>
+  <tr><td>1</td><td>Any added dep is <code>NOT-FOUND</code> or a blocking <code>SUSPECT-TYPO</code> — do not merge until resolved.</td></tr>
+  <tr><td>0</td><td>Otherwise. <code>NEWBORN</code> / <code>LOW-DOWNLOADS</code> / <code>UNUSED</code> / <code>TYPO-LOOKALIKE</code> are warnings, noted in the output.</td></tr>
+  <tr><td>2</td><td>Usage / input error — including a manifest that is present but unparseable or oversized (the file is named).</td></tr>
+</table>
+
+<p>Blocking requires strong evidence, by policy: a package that
+exists and is established (age ≥ 365 days or weekly downloads
+≥ 10,000) is a lookalike <em>warning</em>; a young, low-download
+lookalike blocks; and a registry lookup that merely failed is a
+warning — unknown is not treated as not-found.</p>
+
+<h2>Guides</h2>
+
+<ul>
+  <li><a href="audit-the-dependencies-a-pull-request-adds.html">How to audit the dependencies a pull request adds</a> — the audit run on a simulated PR that adds a typosquat, and on a clean one, with the real output.</li>
+  <li><a href="numbers.html">Measured results</a> — the test suite, the scenario fixtures, and the live cross-repo proof.</li>
+</ul>
+
+<h2>What this is not</h2>
+
+<ul>
+  <li><strong>The core check is not unique — the repository says so itself.</strong> Existence / typosquat vetting of package names already exists: pkgguard-cli vets LLM-suggested names pre-install across 8 registries, and Socket analyses newly added PR dependencies with far deeper behavioural analysis. PhantomDep's delta is only the PR-diff workflow: diff-scoping + import-usage + one-comment review artifact, in a zero-dependency, no-token, stdlib-only CLI. If that workflow delta does not matter to you, use pkgguard-cli or Socket.</li>
+  <li><strong>Static only.</strong> Scanned-repo code is never executed, and no package named in any manifest is ever installed.</li>
+  <li><strong>Not every manifest feature is in scope.</strong> npm <code>overrides</code> / pnpm <code>overrides</code> are not parsed (they pin transitive versions rather than adding direct deps); lockfileVersion 1 is not read; non-registry specs (<code>workspace:</code>, <code>file:</code>, <code>git+</code>, direct URLs) are skipped, listed separately, and never flagged.</li>
+  <li><strong>Caps are stated, not hidden.</strong> Audits cap at 100 manifests per comparison and 200 added deps per run; beyond the dep cap, entries are marked <code>NOT-AUDITED</code> and the comment flags the audit as incomplete.</li>
+</ul>
+
+<footer>
+  <p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep PR Gate by RakTikoo</a> — free and open source (MIT)</p>
+</footer>
+
+</body>
+</html>

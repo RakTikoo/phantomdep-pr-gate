@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to audit the dependencies a pull request adds — PhantomDep PR Gate by RakTikoo</title>
+<meta name="description" content="How to audit only the dependencies a pull request adds with PhantomDep PR Gate by RakTikoo: point it at a base and a head, read the verdicts, and let the exit code gate the merge. Worked example with real output.">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.55; color: #1a1a1a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.7rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; margin-top: 2rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.92em; }
+  pre { background: #f6f6f6; padding: 0.8rem 1rem; border-radius: 6px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #ccc; padding: 0.35rem 0.7rem; text-align: left; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.9rem; color: #555; }
+  a { color: #0b5cad; }
+</style>
+</head>
+<body>
+
+<h1>How to audit the dependencies a pull request adds</h1>
+
+<p>A dependency audit of a whole repo drowns the one moment that
+matters: the pull request that adds something new. That is when an
+invented, typosquatted or simply unnecessary package enters the
+tree. This page is the procedure, with
+<a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep
+PR Gate by RakTikoo</a> as the worked example: give it a base and a
+head — two git refs, two directories, or a saved diff — and it
+audits only the additions in <code>package.json</code>,
+<code>requirements.txt</code> and <code>pyproject.toml</code>.</p>
+
+<h2>1. Install PhantomDep</h2>
+
+<pre><code>pip install git+https://github.com/RakTikoo/phantomdep-pr-gate</code></pre>
+
+<p>(Stdlib only, zero dependencies. Or run the single file from a
+clone: <code>python3 phantomdep.py …</code>. The primary route is
+the GitHub Action — <code>uses: RakTikoo/phantomdep-pr-gate@v0.3.1</code>
+— which posts or updates one comment on the PR.)</p>
+
+<h2>2. Run the audit</h2>
+
+<pre><code>phantomdep --base origin/main --head HEAD --live
+phantomdep --base-dir path/to/base --head-dir path/to/head [--registry-fixtures DIR]
+phantomdep --diff-file pr.diff --head-dir . --live</code></pre>
+
+<p><code>--live</code> is an explicit opt-in to registry lookups.
+Without it — and without fixture data — every registry field is
+reported <code>unknown</code>; the tool never guesses offline. The
+runs below use the repository's own offline dogfood fixtures, a
+simulated consumer repo with a fake registry, so they reproduce
+exactly.</p>
+
+<p>The bad simulation adds three dependencies. A real run
+(PhantomDep 0.3.1, 2026-12-17) prints:</p>
+
+<pre><code>$ phantomdep --base-dir fixtures/dogfood-bad/base --head-dir fixtures/dogfood-bad/head --registry-fixtures tests/fixtures/registry
+PhantomDep: 3 added dep(s) audited, 0 non-registry dep(s) skipped, 0 not audited (cap).
+- axios (npm, package.json, section: dependencies): UNUSED | exists=True age=4439d weekly_downloads=48000000 imported=False
+- freshpypi-lib (pypi, requirements.txt, section: requirements): OK | exists=True age=40d weekly_downloads=unknown imported=True
+- reqeusts (pypi, requirements.txt, section: requirements): NOT-FOUND, SUSPECT-TYPO, UNUSED | exists=False age=unknown weekly_downloads=unknown imported=False | typo-of: requests (distance 2)
+Exit policy: 1 only if any NOT-FOUND or blocking SUSPECT-TYPO; NEWBORN/LOW-DOWNLOADS/UNUSED/TYPO-LOOKALIKE are warnings (exit 0).
+$ echo $?
+1</code></pre>
+
+<p>One line per added dep, with every verdict it earned:
+<code>axios</code> exists and is popular but is never imported —
+a warning. <code>reqeusts</code> does not exist on PyPI, sits at
+typo distance 2 from <code>requests</code>, and is not imported
+either — that combination blocks. In the GitHub Action, the same
+audit becomes one markdown PR comment; the repository README shows
+a real comment this Action posted on a real PR that added
+<code>reqeusts</code>, which stayed unmergeable until fixed.</p>
+
+<p>The clean simulation adds two established, imported packages:</p>
+
+<pre><code>$ phantomdep --base-dir fixtures/dogfood-clean/base --head-dir fixtures/dogfood-clean/head --registry-fixtures tests/fixtures/registry
+PhantomDep: 2 added dep(s) audited, 0 non-registry dep(s) skipped, 0 not audited (cap).
+- lodash (npm, package.json, section: dependencies): OK | exists=True age=5351d weekly_downloads=55000000 imported=True
+- requests (pypi, requirements.txt, section: requirements): OK | exists=True age=5786d weekly_downloads=unknown imported=True
+$ echo $?
+0</code></pre>
+
+<p>Note <code>requests</code> shows <code>weekly_downloads=unknown</code>
+even though it is one of the most downloaded packages on PyPI: the
+PyPI JSON API provides no download counts, so offline they are
+<code>unknown</code> — in <code>--live</code> mode only, they are
+fetched from pypistats, and any pypistats failure also degrades to
+<code>unknown</code>. A number is never fabricated.</p>
+
+<h2>3. Read the exit code</h2>
+
+<table>
+  <tr><th>Exit code</th><th>Meaning</th><th>What to do</th></tr>
+  <tr><td>1</td><td>A blocking dep: <code>NOT-FOUND</code> or blocking <code>SUSPECT-TYPO</code>.</td><td>Do not merge until it is resolved — remove the dep or prove the name is intended.</td></tr>
+  <tr><td>0</td><td>No blocking dep.</td><td>Merge; read the warnings (<code>NEWBORN</code>, <code>LOW-DOWNLOADS</code>, <code>UNUSED</code>, <code>TYPO-LOOKALIKE</code>) if you want the PR strict-clean.</td></tr>
+  <tr><td>2</td><td>Usage / input error.</td><td>Check the refs and manifests; a present-but-unparseable manifest is named in the message.</td></tr>
+</table>
+
+<h2>Honest limits</h2>
+
+<p>PhantomDep reads manifests, not behaviour: it never installs or
+executes a package, so it cannot tell you what a package's code
+does — tools like Socket analyse that, and the repository's own
+honesty note names them. <code>overrides</code> sections and
+lockfileVersion 1 are out of scope, and audits are capped (100
+manifests, 200 added deps) with the caps reported, never hidden.
+The full coverage and limits are on the
+<a href="index.html">index page</a> and in the
+<a href="https://github.com/RakTikoo/phantomdep-pr-gate">repository</a>;
+the test numbers behind this page are on the
+<a href="numbers.html">measured results</a> page.</p>
+
+<footer>
+  <p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep PR Gate by RakTikoo</a> — free and open source (MIT)</p>
+</footer>
+
+</body>
+</html>
