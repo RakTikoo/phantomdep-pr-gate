@@ -1,6 +1,6 @@
 ---
 name: phantomdep-pr-gate
-description: Audit only the dependencies a pull request adds — typosquats and lookalike package names, packages that do not exist on npm or PyPI, newborn or barely-downloaded packages, and dependencies added but never imported. Use when asked to check, review or gate a PR's new dependencies in package.json, requirements.txt, pyproject.toml or package-lock.json, when reviewing dependency changes before merging, or when a PR adds a suspicious-looking package name. Not for auditing dependencies a project already has (only added ones are checked), for scanning AI-agent skills (use skillscan), or for checking workflow run: commands (use ci-command-truth).
+description: Audit only the dependencies a pull request adds — typosquats and lookalike package names, packages that do not exist on npm, PyPI or crates.io, newborn or barely-downloaded packages, and dependencies added but never imported. Use when asked to check, review or gate a PR's new dependencies in package.json, requirements.txt, pyproject.toml, package-lock.json or Cargo.toml, when reviewing dependency changes before merging, or when a PR adds a suspicious-looking package name. Not for auditing dependencies a project already has (only added ones are checked), for scanning AI-agent skills (use skillscan), or for checking workflow run: commands (use ci-command-truth).
 license: MIT
 compatibility: Requires Python 3.11+ and pip. Installing needs network access to GitHub. Auditing is offline by default; live registry lookups happen only with --live.
 ---
@@ -10,8 +10,8 @@ compatibility: Requires Python 3.11+ and pip. Installing needs network access to
 ## What this tool does
 
 PhantomDep compares the dependency manifests at a PR's base and head —
-`package.json`, `requirements.txt`, `pyproject.toml`, `package-lock.json`
-— and audits only the dependencies the PR adds. Each added dep gets a
+`package.json`, `requirements.txt`, `pyproject.toml`, `package-lock.json`,
+`Cargo.toml` — and audits only the dependencies the PR adds. Each added dep gets a
 verdict from registry evidence (exists, age, weekly downloads), name
 similarity to popular packages, and whether the code actually imports
 it. Nothing from the PR is installed or executed.
@@ -32,7 +32,7 @@ Not on PyPI — the git URL is the package source. Or use it with no
 install at all as a GitHub Action:
 
 ```yaml
-uses: RakTikoo/phantomdep-pr-gate@v0.3.2
+uses: RakTikoo/phantomdep-pr-gate@v0.3.3
 ```
 
 Or clone the repo and run the single file directly:
@@ -92,6 +92,9 @@ offline, so an offline run cannot prove a dep exists.
 - Only added dependencies are audited — version bumps of existing deps
   and deps removed by the PR are out of scope.
 - `overrides` / pnpm `overrides` in package.json are not parsed.
+- Cargo `[patch]` tables are not parsed (they override versions of
+  deps declared elsewhere); Cargo path, git and alternate-registry
+  dependencies are `SKIPPED-NONREGISTRY`, never flagged.
 - Lockfile support covers package-lock.json v2/v3 direct deps only;
   v1 is not read (a note is printed).
 - Caps: 100 manifests per comparison and 200 added deps per run;

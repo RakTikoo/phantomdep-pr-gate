@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/png" href="icon.png">
 <title>Measured results — PhantomDep PR Gate by RakTikoo</title>
-<meta name="description" content="PhantomDep PR Gate's own numbers, verified from the repository on 2026-12-17: 122 tests passing with zero network, 25 scenario fixtures plus two dogfood simulations, and the live cross-repo proof from 2026-11-11.">
+<meta name="description" content="PhantomDep PR Gate's own numbers, verified from the repository on 2026-12-20: 142 tests passing with zero network, 28 scenario fixtures plus two dogfood simulations, and the live cross-repo proof from 2026-11-11.">
 <style>
   body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.55; color: #1a1a1a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
   h1 { font-size: 1.7rem; line-height: 1.25; }
@@ -25,24 +25,25 @@
 
 <p>These are PhantomDep PR Gate's own numbers, taken from the
 <a href="https://github.com/RakTikoo/phantomdep-pr-gate">repository</a>
-and re-verified by running its test suite on 2026-12-17
-(PhantomDep 0.3.2).</p>
+and re-verified by running its test suite on 2026-12-20
+(PhantomDep 0.3.3).</p>
 
 <h2>The test suite</h2>
 
 <pre><code>$ python3 run_tests.py
-Ran 122 tests — OK</code></pre>
+Ran 142 tests — OK</code></pre>
 
-<p>The 122 tests run with zero dependencies and zero network:
-registry answers come from a FakeRegistry, and the live-registry
-and pypistats parsing code is tested with a mocked
+<p>The 142 tests run with zero dependencies and zero network:
+registry answers come from a FakeRegistry, and the live-registry,
+pypistats and crates.io parsing code is tested with a mocked
 <code>urlopen</code> against captured-shape payloads. The suite is
-backed by 25 numbered scenario fixtures in <code>fixtures/</code> —
+backed by 28 numbered scenario fixtures in <code>fixtures/</code> —
 clean additions, typos, newborns, unused deps, scoped names,
 version bumps (not additions), removals (not additions), section
 moves, monorepos, <code>requirements.txt</code> includes and include
-cycles, lockfile-only additions, and type-checking-only
-declarations — plus two dogfood simulations of a consumer repo.</p>
+cycles, lockfile-only additions, type-checking-only
+declarations, and Cargo.toml additions (clean, blocking and
+workspace) — plus two dogfood simulations of a consumer repo.</p>
 
 <p>Both dogfood simulations were re-run for this page:
 <code>fixtures/dogfood-bad</code> (adds <code>reqeusts</code>, a

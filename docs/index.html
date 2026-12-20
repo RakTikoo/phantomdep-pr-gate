@@ -44,9 +44,9 @@ pull request that first adds the dependency.</p>
 <p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep
 PR Gate</a> has one job: <strong>audit only the dependencies a pull
 request adds</strong>. For each added dependency in
-<code>package.json</code>, <code>requirements.txt</code> or
-<code>pyproject.toml</code>, it checks whether the package exists on
-npm / PyPI at all, how old it is, its weekly downloads, its typo
+<code>package.json</code>, <code>requirements.txt</code>,
+<code>pyproject.toml</code> or <code>Cargo.toml</code>, it checks whether the package exists on
+npm / PyPI / crates.io at all, how old it is, its weekly downloads, its typo
 distance to popular packages, and whether the code actually imports
 it — then posts one markdown comment on the PR. Version bumps and
 removals are ignored; only additions are audited.</p>
@@ -55,9 +55,9 @@ removals are ignored; only additions are audited.</p>
 
 <table>
   <tr><th>Check</th><th>Signal</th></tr>
-  <tr><td>Existence</td><td>Is it on npm / PyPI at all? A name that is not found is the slopsquatting signal — and it blocks.</td></tr>
+  <tr><td>Existence</td><td>Is it on npm / PyPI / crates.io at all? A name that is not found is the slopsquatting signal — and it blocks.</td></tr>
   <tr><td>Age</td><td>Days since first published; under 30 days is <code>NEWBORN</code>.</td></tr>
-  <tr><td>Weekly downloads</td><td>npm's downloads API; for PyPI, fetched from pypistats in <code>--live</code> mode only — offline it is reported <code>unknown</code>, never fabricated.</td></tr>
+  <tr><td>Weekly downloads</td><td>npm's downloads API; for PyPI, fetched from pypistats in <code>--live</code> mode only — offline it is reported <code>unknown</code>, never fabricated. For crates.io, summed from its per-day download series in <code>--live</code> mode.</td></tr>
   <tr><td>Typo distance</td><td>Levenshtein distance 1–2 to a built-in list of ~50 popular packages per ecosystem. Established lookalikes such as <code>preact</code> get the warning <code>TYPO-LOOKALIKE</code>, never a block.</td></tr>
   <tr><td>Actually imported?</td><td>The head tree is grepped for <code>import</code> / <code>require</code> of the package, with a small alias map (<code>scikit-learn</code> → <code>sklearn</code>); an unknown alias is reported <code>imported=unknown</code>, never a false <code>UNUSED</code>.</td></tr>
 </table>
@@ -66,7 +66,7 @@ removals are ignored; only additions are audited.</p>
 
 <p>The primary route is the GitHub Action — no install at all:</p>
 
-<pre><code>- uses: RakTikoo/phantomdep-pr-gate@v0.3.2</code></pre>
+<pre><code>- uses: RakTikoo/phantomdep-pr-gate@v0.3.3</code></pre>
 
 <p>Or the CLI (stdlib only, zero dependencies — nothing else gets
 installed with it):</p>

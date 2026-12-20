@@ -8,4 +8,4 @@
 
 No blocking findings. Warnings above (NEWBORN / LOW-DOWNLOADS / UNUSED / TYPO-LOOKALIKE) are advisory only.
 
-_PhantomDep audits only deps added by this PR. Existence checks are not unique to this tool (see pkgguard-cli / Socket); its delta is diff-scoping + import-usage + this one review comment. Download counts are "unknown" where no API provides them (PyPI counts in --live mode come from pypistats)._
+_PhantomDep audits only deps added by this PR. Existence checks are not unique to this tool (see pkgguard-cli / Socket); its delta is diff-scoping + import-usage + this one review comment. Download counts are "unknown" where no API provides them (PyPI counts in --live mode come from pypistats; crates.io counts are summed from its per-day download series)._

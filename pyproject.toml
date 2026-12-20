@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "phantomdep-pr-gate"
 dynamic = ["version"]
-description = "Audit only the dependencies a pull request adds: phantom packages, typosquats, and newborn or barely-downloaded names on npm/PyPI. Stdlib-only CLI + GitHub Action."
+description = "Audit only the dependencies a pull request adds: phantom packages, typosquats, and newborn or barely-downloaded names on npm/PyPI/crates.io. Stdlib-only CLI + GitHub Action."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

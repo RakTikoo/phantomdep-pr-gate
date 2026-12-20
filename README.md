@@ -16,16 +16,18 @@ options are under [Install](#install).
 
 ![PhantomDep PR Gate terminal demo](phantomdep-pr-gate.gif)
 
-For each added dependency in `package.json`, `requirements.txt`, or
-`pyproject.toml`, PhantomDep checks:
+For each added dependency in `package.json`, `requirements.txt`,
+`pyproject.toml`, or `Cargo.toml`, PhantomDep checks:
 
-- **Existence** — is it on npm / PyPI at all? (the slopsquatting signal:
+- **Existence** — is it on npm / PyPI / crates.io at all? (the slopsquatting signal:
   LLMs invent package names, and attackers register them)
 - **Age** — days since first published; `< 30 days` is `NEWBORN`
 - **Weekly downloads** — npm downloads API; the PyPI JSON API provides
   no download counts, so in **`--live` mode only** PhantomDep fetches
   them from [pypistats](https://pypistats.org/api/) (`/recent` →
-  `data.last_week`). Offline / fixture mode reports **`unknown`** for
+  `data.last_week`); crates.io weekly downloads are summed in
+  `--live` mode from its per-day download series (last 7 days).
+  Offline / fixture mode reports **`unknown`** for
   PyPI and never fabricates a number, and any pypistats failure in live
   mode degrades to `unknown`
 - **Typo distance** — Levenshtein distance 1–2 to a built-in list of ~50
@@ -37,7 +39,10 @@ For each added dependency in `package.json`, `requirements.txt`, or
 - **Actually imported?** — greps the head tree for `import` / `require` /
   `from … import` of the package (with a small alias map, e.g.
   `scikit-learn` → `sklearn`; an unknown alias for a hyphenated PyPI name
-  is reported as `imported=unknown`, never as a false `UNUSED`)
+  is reported as `imported=unknown`, never as a false `UNUSED`). For
+  Rust, it greps the `.rs` sources for `use` / `extern crate` of the
+  crate's library name (the crate name with `-` folded to `_`); a tree
+  with no Rust sources reports `imported=unknown` for crates.
 
 Output is one markdown PR comment (`--comment-out`), plus text or `--json`.
 
@@ -81,7 +86,7 @@ Three ways in — pick one:
 [GitHub Action](#github-action) below:
 
 ```yaml
-uses: RakTikoo/phantomdep-pr-gate@v0.3.2
+uses: RakTikoo/phantomdep-pr-gate@v0.3.3
 ```
 
 **pip / pipx — the `phantomdep` command:**
@@ -174,6 +179,18 @@ is reported as `unknown` — PhantomDep never guesses offline.
   direct/transitive split and is not read (a note is printed).
   `--diff` file mode does not read lockfiles (a single diff line has
   no usable lockfile context).
+- `Cargo.toml`: `dependencies`, `dev-dependencies`,
+  `build-dependencies`, `target.*.dependencies` (including
+  `cfg(...)` targets), and `workspace.dependencies`. A renamed
+  dependency (`name = { package = "real-name", ... }`) is audited
+  under its real crates.io name. `workspace = true` inheritance
+  resolves against the same file's `[workspace.dependencies]` when
+  present; unresolved, the dep is still audited by name. Path, git
+  and alternate-registry (`registry = "..."`) dependencies are
+  `SKIPPED-NONREGISTRY` — they do not name a crates.io version.
+  **`[patch]` tables are out of scope** — they override versions of
+  dependencies declared elsewhere rather than adding direct deps,
+  and are not parsed.
 
 **Monorepo recursion (v0.2):** in `--base-dir`/`--head-dir` and
 git-ref modes, manifests are discovered at **any depth** and paired
@@ -208,7 +225,8 @@ listed separately, and never affect the exit code.
 
 Per added dep, verdicts can combine: `OK`, `NEWBORN`, `LOW-DOWNLOADS`
 (weekly downloads < 1000, when known — npm always in live mode, PyPI
-in live mode via pypistats), `SUSPECT-TYPO`,
+in live mode via pypistats, crates.io in live mode via its per-day
+download series), `SUSPECT-TYPO`,
 `TYPO-LOOKALIKE`, `NOT-FOUND`, `UNUSED` (added but never imported),
 `UNKNOWN-REGISTRY` (lookup failed), `SKIPPED-NONREGISTRY`,
 `NOT-AUDITED` (beyond the 200-added-deps-per-run cap).
@@ -235,9 +253,9 @@ downloads still blocks, exactly as before.
 ## GitHub Action
 
 Consumers pin a tagged release. Tags `v0.1` (at commit `eceb988`)
-and `v0.2` (at commit `97009c0`) both exist — `v0.3.2` is the current
+and `v0.2` (at commit `97009c0`) both exist — `v0.3.3` is the current
 release; see `RELEASE_NOTES.md` for the completed release record:
-`uses: RakTikoo/phantomdep-pr-gate@v0.3.2`.
+`uses: RakTikoo/phantomdep-pr-gate@v0.3.3`.
 
 See `action.yml` and `examples/github-workflow.yml`: on `pull_request`,
 the action runs PhantomDep with `--base`/`--head` SHAs in `--live` mode
@@ -290,9 +308,10 @@ standard ties the skill's name to its folder.
 ## Tests
 
 ```bash
-python3 run_tests.py   # 122 tests, zero deps, zero network (FakeRegistry;
-                       # LiveRegistry + pypistats parsing is tested with
-                       # mocked urlopen against captured-shape payloads)
+python3 run_tests.py   # 142 tests, zero deps, zero network (FakeRegistry;
+                       # LiveRegistry + pypistats + crates.io parsing is
+                       # tested with mocked urlopen against
+                       # captured-shape payloads)
 ```
 
 This repo's own CI (`.github/workflows/tests.yml`) runs the same suite

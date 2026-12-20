@@ -190,6 +190,49 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(results[0].verdicts, ["OK"])
         self.assertEqual(pd.exit_code_for(results), 0)
 
+    def test_25_cargo_clean_ok(self):
+        added, results = run_pair("25-cargo-clean")
+        self.assertEqual([a.name for a in added], ["rand", "serde"])
+        for r in results:
+            self.assertEqual(r.ecosystem, "cargo")
+            self.assertEqual(r.section, "dependencies")
+            self.assertEqual(r.verdicts, ["OK"], r.name)
+            self.assertTrue(r.imported, r.name)
+        self.assertEqual(pd.exit_code_for(results), 0)
+
+    def test_26_cargo_bad_blocks_and_skips(self):
+        added, results = run_pair("26-cargo-bad")
+        by = {r.name: r for r in results}
+        self.assertEqual({a.name for a in added},
+                         {"serder", "phantom-crate-zzz", "freshcrate-lib",
+                          "local-helper", "git-dep"})
+        # typosquat-style name, not on crates.io: NOT-FOUND + SUSPECT-TYPO
+        self.assertIn("NOT-FOUND", by["serder"].verdicts)
+        self.assertIn("SUSPECT-TYPO", by["serder"].verdicts)
+        self.assertEqual(by["serder"].typo_match, "serde")
+        self.assertTrue(by["serder"].blocking)
+        # plain nonexistent name: NOT-FOUND, no typo claim
+        self.assertIn("NOT-FOUND", by["phantom-crate-zzz"].verdicts)
+        self.assertNotIn("SUSPECT-TYPO", by["phantom-crate-zzz"].verdicts)
+        # real but newborn crate: warning only, and it IS imported
+        self.assertEqual(by["freshcrate-lib"].verdicts, ["NEWBORN"])
+        self.assertEqual(by["freshcrate-lib"].age_days, 3)
+        # path / git deps are never audited against crates.io
+        self.assertEqual(by["local-helper"].verdicts, ["SKIPPED-NONREGISTRY"])
+        self.assertEqual(by["git-dep"].verdicts, ["SKIPPED-NONREGISTRY"])
+        self.assertEqual(pd.exit_code_for(results), 1)
+
+    def test_27_cargo_workspace_dependencies(self):
+        added, results = run_pair("27-cargo-workspace")
+        # The member's unchanged `chrono = { workspace = true }` line is
+        # not an addition; the workspace table entry is.
+        self.assertEqual([a.name for a in added], ["chrono"])
+        self.assertEqual(added[0].manifest_path, "Cargo.toml")
+        self.assertEqual(added[0].section_hint, "workspace.dependencies")
+        self.assertEqual(results[0].verdicts, ["OK"])
+        self.assertTrue(results[0].imported)
+        self.assertEqual(pd.exit_code_for(results), 0)
+
 
 class UnitTests(unittest.TestCase):
     def test_levenshtein(self):
@@ -1342,6 +1385,222 @@ class FixPassV02Tests(unittest.TestCase):
         self.assertIn("200 added dep(s) audited", header)
         self.assertIn("5 not audited", header)
 
+
+
+class CargoTests(unittest.TestCase):
+    BIG = (
+        '[package]\nname = "demo"\nversion = "0.1.0"\n'
+        '[dependencies]\n'
+        'serde = { version = "1.0", features = ["derive"] }\n'
+        'tokio = "1"\n'
+        'renamed = { package = "real-crate", version = "2" }\n'
+        'local = { path = "../local" }\n'
+        'vcs = { git = "https://github.com/x/y" }\n'
+        'both = { version = "1", path = "../both" }\n'
+        'alt = { version = "3", registry = "my-registry" }\n'
+        '[dev-dependencies]\ncriterion = "0.5"\n'
+        '[build-dependencies]\ncc = "1.0"\n'
+        "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n"
+        '[workspace.dependencies]\nchrono = "0.4"\n'
+        '[patch.crates-io]\npatched = { path = "vendor/patched" }\n')
+
+    def test_parse_cargo_all_sections(self):
+        e = pd._parse_cargo_entries(self.BIG)
+        self.assertEqual(e["serde"].spec, "1.0")
+        self.assertEqual(e["serde"].section, "dependencies")
+        self.assertEqual(e["tokio"].spec, "1")
+        # renamed dep is audited under its real crates.io name
+        self.assertIn("real-crate", e)
+        self.assertNotIn("renamed", e)
+        self.assertEqual(e["real-crate"].spec, "2")
+        # path / git / alternate-registry specs are non-registry
+        for key in ("local", "vcs", "alt"):
+            self.assertTrue(pd.is_nonregistry_spec(e[key].spec), key)
+        # version + path: the registry version is what is audited
+        self.assertEqual(e["both"].spec, "1")
+        self.assertFalse(pd.is_nonregistry_spec(e["both"].spec))
+        self.assertEqual(e["criterion"].section, "dev-dependencies")
+        self.assertEqual(e["cc"].section, "build-dependencies")
+        self.assertEqual(e["libc"].section, "target.cfg(unix).dependencies")
+        self.assertEqual(e["chrono"].section, "workspace.dependencies")
+        # [patch] overrides are not direct dependencies: not parsed
+        self.assertNotIn("patched", e)
+        # the [package] table never leaks in as deps
+        self.assertNotIn("demo", e)
+
+    def test_cargo_fallback_matches_tomllib(self):
+        self.assertEqual(pd._fallback_cargo_entries(self.BIG),
+                         pd._parse_cargo_entries(self.BIG))
+
+    def test_cargo_workspace_inheritance_same_file(self):
+        text = ('[workspace.dependencies]\nchrono = "0.4"\n'
+                '[dependencies]\nchrono = { workspace = true }\n'
+                'other = { workspace = true }\n')
+        e = pd._parse_cargo_entries(text)
+        # resolved against the same file's workspace table
+        self.assertEqual(e["chrono"].spec, "0.4")
+        self.assertEqual(e["chrono"].section, "dependencies")
+        # unresolved inheritance: audited by name, empty spec, and an
+        # empty spec is NOT a non-registry spec
+        self.assertEqual(e["other"].spec, "")
+        self.assertFalse(pd.is_nonregistry_spec(e["other"].spec))
+
+    def test_cargo_invalid_toml_is_manifest_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "Cargo.toml"), "w") as fh:
+                fh.write('[dependencies\nserde = "1"\n')
+            with self.assertRaises(pd.ManifestError):
+                pd.load_manifests_from_dir(d)
+
+    def test_cargo_typo_match_and_popular_self(self):
+        self.assertEqual(pd.closest_popular("serder", "cargo"), ("serde", 1))
+        self.assertIsNone(pd.closest_popular("serde", "cargo"))
+        self.assertIsNone(pd.closest_popular("tokio", "cargo"))
+
+    def test_cargo_name_normalisation(self):
+        info = pd.RegistryInfo(exists=True, created=OLD)
+        reg = pd.FakeRegistry({("cargo", "serde-json"): info})
+        self.assertIs(reg.lookup("cargo", "Serde_JSON"), info)
+        self.assertIs(reg.lookup("cargo", "serde_json"), info)
+        self.assertTrue(registry().lookup("cargo", "serde").exists)
+
+    def test_cargo_import_check(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "src"))
+            with open(os.path.join(d, "src", "main.rs"), "w") as fh:
+                fh.write("use serde_json::Value;\nfn main() {}\n")
+            used = pd.AddedDep(name="serde-json", ecosystem="cargo",
+                               manifest="Cargo.toml")
+            unused = pd.AddedDep(name="tokio", ecosystem="cargo",
+                                 manifest="Cargo.toml")
+            self.assertIs(pd.check_imported(used, d), True)
+            self.assertIs(pd.check_imported(unused, d), False)
+        with tempfile.TemporaryDirectory() as d:
+            # no Rust sources at all: usage is unknown, never UNUSED
+            dep = pd.AddedDep(name="serde", ecosystem="cargo",
+                              manifest="Cargo.toml")
+            self.assertIsNone(pd.check_imported(dep, d))
+
+    def test_cargo_diff_file(self):
+        diff = (
+            "diff --git a/Cargo.toml b/Cargo.toml\n"
+            "--- a/Cargo.toml\n+++ b/Cargo.toml\n"
+            "@@ -1,4 +1,6 @@\n"
+            " [package]\n"
+            ' name = "demo"\n'
+            " [dependencies]\n"
+            '+serde = "1.0"\n'
+            '+serder = { version = "1.0" }\n')
+        added = pd.parse_diff_file(diff)
+        self.assertEqual([a.name for a in added], ["serde", "serder"])
+        self.assertTrue(all(a.ecosystem == "cargo" for a in added))
+        self.assertTrue(all(a.section_hint == "dependencies" for a in added))
+
+    def test_cargo_diff_package_section_never_parses(self):
+        diff = (
+            "diff --git a/Cargo.toml b/Cargo.toml\n"
+            "--- a/Cargo.toml\n+++ b/Cargo.toml\n"
+            "@@ -1,2 +1,3 @@\n"
+            " [package]\n"
+            '+description = "serde is great"\n')
+        self.assertEqual(pd.parse_diff_file(diff), [])
+
+    def test_cargo_diff_version_bump_cancels(self):
+        diff = (
+            "diff --git a/Cargo.toml b/Cargo.toml\n"
+            "--- a/Cargo.toml\n+++ b/Cargo.toml\n"
+            "@@ -1,3 +1,3 @@\n"
+            " [dependencies]\n"
+            '-serde = "1.0.0"\n'
+            '+serde = "1.0.1"\n')
+        self.assertEqual(pd.parse_diff_file(diff), [])
+
+    def test_cargo_diff_workspace_and_multiline_table(self):
+        diff = (
+            "diff --git a/Cargo.toml b/Cargo.toml\n"
+            "--- a/Cargo.toml\n+++ b/Cargo.toml\n"
+            "@@ -1,2 +1,6 @@\n"
+            " [workspace.dependencies]\n"
+            '+chrono = "0.4"\n'
+            " [dependencies]\n"
+            "+multi = {\n"
+            '+    version = "1.2",\n'
+            "+}\n")
+        added = pd.parse_diff_file(diff)
+        by = {a.name: a for a in added}
+        self.assertEqual(by["chrono"].section_hint, "workspace.dependencies")
+        self.assertEqual(by["multi"].version_spec, "1.2")
+
+
+class CratesLiveTests(unittest.TestCase):
+    def _mock(self, router, seen=None):
+        import unittest.mock as mock
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if seen is not None:
+                seen.append(url)
+            return _FakeResp(router(url))
+        return mock.patch.object(pd.urllib.request, "urlopen", fake_urlopen)
+
+    @staticmethod
+    def _crate_payload(name="serde", created="2015-07-01T05:00:00.000Z"):
+        return {"crate": {"name": name, "created_at": created,
+                          "downloads": 123456789}}
+
+    @staticmethod
+    def _downloads_payload():
+        from datetime import date, timedelta
+        today = date.today()
+        def entry(days_ago, downloads, version_id=1):
+            return {"date": (today - timedelta(days=days_ago)).isoformat(),
+                    "downloads": downloads, "version_id": version_id}
+        return {"version_downloads": [
+            entry(0, 100), entry(3, 50, 2), entry(6, 7),
+            entry(7, 1000),       # 7 days ago: outside the last-7 window
+            entry(30, 5000)]}     # older: outside too
+
+    def test_crates_real_shape_and_weekly_sum(self):
+        with self._mock(lambda u: self._downloads_payload()
+                        if u.endswith("/downloads") else self._crate_payload()):
+            info = pd.LiveRegistry().lookup("cargo", "serde")
+        self.assertTrue(info.exists)
+        self.assertEqual(info.created, "2015-07-01T05:00:00.000Z")
+        self.assertEqual(info.weekly_downloads, 157)
+
+    def test_crates_name_mismatch_is_unknown(self):
+        with self._mock(lambda u: self._crate_payload(name="other-crate")):
+            info = pd.LiveRegistry().lookup("cargo", "serde")
+        self.assertIsNone(info.exists)
+
+    def test_crates_malformed_payload_is_unknown(self):
+        with self._mock(lambda u: {"unexpected": 1}):
+            info = pd.LiveRegistry().lookup("cargo", "serde")
+        self.assertIsNone(info.exists)
+
+    def test_crates_bool_downloads_degrade_to_unknown(self):
+        payload = {"version_downloads": [
+            {"date": "2026-12-19", "downloads": True, "version_id": 1}]}
+        with self._mock(lambda u: payload if u.endswith("/downloads")
+                        else self._crate_payload()):
+            info = pd.LiveRegistry().lookup("cargo", "serde")
+        self.assertTrue(info.exists)
+        self.assertIsNone(info.weekly_downloads)
+
+    def test_crates_downloads_failure_degrades_to_unknown(self):
+        def router(u):
+            if u.endswith("/downloads"):
+                raise OSError("network down")
+            return self._crate_payload()
+        import unittest.mock as mock
+        def fake(req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            return _FakeResp(router(url))
+        with mock.patch.object(pd.urllib.request, "urlopen", fake):
+            info = pd.LiveRegistry().lookup("cargo", "serde")
+        self.assertTrue(info.exists)
+        self.assertIsNone(info.weekly_downloads)
 
 
 if __name__ == "__main__":

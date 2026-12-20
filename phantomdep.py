@@ -19,7 +19,9 @@ Typo policy (blocking requires strong evidence):
     NOT-FOUND as well)
   * exists, but young (<365 days) AND not popular (weekly downloads
     unknown or <10000; in --live mode PyPI weekly downloads come from
-    pypistats, in offline mode they are unknown so age alone decides)
+    pypistats and crates.io weekly downloads are summed from its
+    per-day download series, in offline mode they are unknown so age
+    alone decides)
     -> SUSPECT-TYPO (blocks)
   * exists AND (age >= 365 days OR weekly downloads >= 10000)
     -> TYPO-LOOKALIKE (warning only — established packages such as
@@ -73,12 +75,17 @@ MANIFEST_EXCLUDED_DIRS = (MANIFEST_EXCLUDED_DIRS_ANY_DEPTH
                           | MANIFEST_EXCLUDED_DIRS_TOP_LEVEL)
 
 MANIFEST_NAMES = ("package.json", "requirements.txt", "pyproject.toml",
-                  "package-lock.json")
+                  "package-lock.json", "Cargo.toml")
 COMMENT_MARKER = "<!-- phantomdep-pr-gate -->"
 
 NONREGISTRY_PREFIXES = (
     "workspace:", "file:", "link:", "git+", "git:", "http:", "https:",
     "npm:", "catalog:", "portal:",
+    # Cargo.toml synthesised specs: a `path = "..."` dependency is a
+    # local file dependency, and a `registry = "..."` dependency names
+    # an alternate registry this tool does not query — neither is a
+    # crates.io version spec, so both are skipped, never flagged.
+    "path:", "registry:",
 )
 
 # ---------------------------------------------------------------- popular ---
@@ -107,6 +114,17 @@ POPULAR_PYPI = [
     "psycopg2", "pymongo", "protobuf", "grpcio", "transformers", "torch",
     # refreshed 2026-11-10 (fix pass)
     "typing-extensions", "packaging", "rich",
+]
+POPULAR_CRATES = [
+    "serde", "serde_json", "tokio", "clap", "anyhow", "thiserror",
+    "reqwest", "rand", "syn", "quote", "proc-macro2", "unicode-ident",
+    "futures", "log", "env_logger", "chrono", "uuid", "regex",
+    "lazy_static", "once_cell", "libc", "bitflags", "cfg-if", "itoa",
+    "ryu", "bytes", "tracing", "async-trait", "url", "time", "indexmap",
+    "hashbrown", "smallvec", "parking_lot", "crossbeam", "rayon",
+    "num-traits", "memchr", "aho-corasick", "bstr", "glob", "toml",
+    "semver", "slab", "pin-project-lite", "socket2", "mio", "signal-hook",
+    "getrandom", "cc", "autocfg",
 ]
 
 # package name -> import names (first is primary)
@@ -171,12 +189,13 @@ def closest_popular(name: str, ecosystem: str):
     a scoped popular name (e.g. "core" from "@babel/core") is never a
     popular name in its own right.
     """
-    popular = POPULAR_NPM if ecosystem == "npm" else POPULAR_PYPI
-    norm = _norm_pypi(name) if ecosystem == "pypi" else name.lower()
+    popular = {"npm": POPULAR_NPM, "pypi": POPULAR_PYPI,
+               "cargo": POPULAR_CRATES}[ecosystem]
+    norm = _norm_key(ecosystem, name)
     scoped = norm.startswith("@")
     pop_norm = {}
     for p in popular:
-        pn = _norm_pypi(p) if ecosystem == "pypi" else p.lower()
+        pn = _norm_key(ecosystem, p)
         if ecosystem == "npm" and pn.startswith("@") != scoped:
             continue
         pop_norm[pn] = p
@@ -196,8 +215,18 @@ def _norm_pypi(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _norm_cargo(name: str) -> str:
+    # crates.io names are case-insensitive and treat '-' and '_' as
+    # equivalent, so both fold to one key (like PEP 503 for PyPI).
+    return re.sub(r"[-_]+", "-", name).lower()
+
+
 def _norm_key(ecosystem: str, name: str) -> str:
-    return _norm_pypi(name) if ecosystem == "pypi" else name.lower()
+    if ecosystem == "pypi":
+        return _norm_pypi(name)
+    if ecosystem == "cargo":
+        return _norm_cargo(name)
+    return name.lower()
 
 
 # ------------------------------------------------------- name / spec utils ---
@@ -505,17 +534,233 @@ def parse_pyproject(text: str) -> dict[str, str]:
             for e in _parse_pyproject_entries(text).values()}
 
 
+# ------------------------------------------------------------- Cargo.toml ---
+_CRATE_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+_CARGO_DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def _valid_crate_name(name: str) -> bool:
+    """crates.io name rules: starts with a letter, then letters, digits,
+    '-' or '_', at most 64 characters."""
+    return bool(name) and len(name) <= 64 \
+        and _CRATE_NAME_RE.fullmatch(name) is not None
+
+
+def _cargo_resolve(key: str, value, ws_deps):
+    """(real registry name, spec) for one Cargo dependency entry.
+
+    `value` is the parsed TOML value: a version string, or an inline
+    table. The registry name is the `package = "..."` value when the
+    dep is renamed, else the key. Spec synthesis reuses the existing
+    non-registry machinery: git deps become `git+<url>`, path deps
+    `path:<dir>`, alternate-registry deps `registry:<name>` — all
+    SKIPPED-NONREGISTRY, never audited against crates.io. A version
+    beats a path (Cargo allows both: the path is a local stand-in for
+    the named registry version). `workspace = true` inheritance
+    resolves against the SAME file's [workspace.dependencies] when
+    present; unresolved, the dep is still audited by name with an
+    empty spec. Returns None for shapes that name no dep.
+    """
+    if isinstance(value, str):
+        return key, value
+    if not isinstance(value, dict):
+        return None
+    if value.get("workspace") is True:
+        if ws_deps and key in ws_deps:
+            return _cargo_resolve(key, ws_deps[key], None)
+        return key, ""
+    real = value.get("package")
+    name = real if isinstance(real, str) and real else key
+    registry = value.get("registry")
+    if isinstance(registry, str) and registry:
+        return name, f"registry:{registry}"
+    git = value.get("git")
+    if isinstance(git, str) and git:
+        return name, f"git+{git}"
+    version = value.get("version")
+    if isinstance(version, str):
+        return name, version
+    path = value.get("path")
+    if isinstance(path, str) and path:
+        return name, f"path:{path}"
+    return name, ""
+
+
+def _parse_cargo_entries_tomllib(data: dict) -> dict[str, ManifestEntry]:
+    out: dict[str, ManifestEntry] = {}
+    ws = data.get("workspace")
+    ws_deps = ws.get("dependencies") if isinstance(ws, dict) else None
+    if not isinstance(ws_deps, dict):
+        ws_deps = None
+
+    def add_table(table, section: str, resolve_ws: bool):
+        if not isinstance(table, dict):
+            return
+        for key, value in table.items():
+            if not isinstance(key, str) or not key:
+                continue
+            r = _cargo_resolve(key, value, ws_deps if resolve_ws else None)
+            if r is None:
+                continue
+            name, spec = r
+            if _valid_crate_name(name):
+                out[_norm_cargo(name)] = ManifestEntry(
+                    name=name, spec=spec, section=section)
+
+    # The workspace table is parsed FIRST: a crate declared there and
+    # also named by a [dependencies] entry (workspace = true, resolved
+    # above) is the member-facing dep, and its entry wins the key.
+    if ws_deps:
+        add_table(ws_deps, "workspace.dependencies", False)
+    for kind in _CARGO_DEP_KINDS:
+        add_table(data.get(kind), kind, True)
+    target = data.get("target")
+    if isinstance(target, dict):
+        for tname, tval in target.items():
+            if isinstance(tval, dict):
+                for kind in _CARGO_DEP_KINDS:
+                    add_table(tval.get(kind), f"target.{tname}.{kind}", True)
+    return out
+
+
+def _cargo_fragment_parts(fragment: str) -> dict:
+    """Extract the dep-shaping keys from an inline-table fragment
+    (fallback parser / diff mode, where no TOML parser runs)."""
+    parts: dict = {}
+    for key in ("version", "package", "git", "path", "registry"):
+        m = re.search(key + r"""\s*=\s*"([^"]*)\"""", fragment) \
+            or re.search(key + r"\s*=\s*'([^']*)'", fragment)
+        if m:
+            parts[key] = m.group(1)
+    if re.search(r"workspace\s*=\s*true", fragment):
+        parts["workspace"] = True
+    return parts
+
+
+def _cargo_header_section(header: str) -> str | None:
+    """Section name when a TOML table header is a Cargo dependency
+    table, else None. Covers [dependencies], [workspace.dependencies]
+    and [target.<anything>.dependencies] (cfg headers included)."""
+    h = header.strip()
+    if h in _CARGO_DEP_KINDS or h == "workspace.dependencies":
+        return h
+    if h.startswith("target.") and any(
+            h.endswith("." + kind) for kind in _CARGO_DEP_KINDS):
+        # tomllib drops the quotes in target.'cfg(...)' headers; the
+        # text parsers normalise to the same label.
+        return h.replace("'", "").replace('"', "")
+    return None
+
+
+_CARGO_ENTRY_RE = re.compile(
+    r"""^([A-Za-z0-9_-]+|"([^"]+)"|'([^']+)')\s*=\s*(.*)$""")
+
+
+def _fallback_cargo_entries(text: str) -> dict[str, ManifestEntry]:
+    """Pre-3.11 fallback (no tomllib): scoped STRICTLY to dependency
+    tables — entry lines under any other header never parse. Inline
+    tables may span lines; fragments accumulate until braces balance.
+    Workspace inheritance cannot resolve here (the workspace table is
+    itself parsed as its own section, so its deps are still audited)."""
+    out: dict[str, ManifestEntry] = {}
+    section: str | None = None
+    pending_key: str | None = None
+    pending_frag = ""
+    pending_depth = 0
+
+    def flush():
+        nonlocal pending_key, pending_frag, pending_depth
+        if pending_key is not None and section is not None:
+            r = _cargo_resolve(
+                pending_key, _cargo_fragment_parts(pending_frag), None)
+            if r is not None:
+                name, spec = r
+                if _valid_crate_name(name):
+                    out[_norm_cargo(name)] = ManifestEntry(
+                        name=name, spec=spec, section=section)
+        pending_key, pending_frag, pending_depth = None, "", 0
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if pending_key is not None:
+            pending_frag += " " + line
+            pending_depth += line.count("{") - line.count("}")
+            if pending_depth <= 0:
+                flush()
+            continue
+        if not line or line.startswith("#"):
+            continue
+        hm = re.match(r"\[\[?(.+?)\]\]?\s*(?:#.*)?$", line)
+        if hm:
+            section = _cargo_header_section(hm.group(1))
+            continue
+        if section is None:
+            continue
+        em = _CARGO_ENTRY_RE.match(line)
+        if not em:
+            continue
+        key = em.group(2) or em.group(3) or em.group(1)
+        rest = em.group(4).strip()
+        if rest.startswith("{"):
+            pending_key, pending_frag = key, rest
+            pending_depth = rest.count("{") - rest.count("}")
+            if pending_depth <= 0:
+                flush()
+        elif rest.startswith(('"', "'")):
+            q = rest[0]
+            end = rest.find(q, 1)
+            spec = rest[1:end] if end > 0 else rest.strip(q)
+            if _valid_crate_name(key):
+                out[_norm_cargo(key)] = ManifestEntry(
+                    name=key, spec=spec, section=section)
+        elif "." in key:
+            # Dotted-key sub-entry: `serde.workspace = true` /
+            # `serde.version = "1"` under a dependency table.
+            dep_key, _, sub = key.partition(".")
+            if sub in ("version", "workspace", "package", "git", "path"):
+                frag = f'{sub} = {rest}' if sub != "workspace" \
+                    else "workspace = true"
+                r = _cargo_resolve(
+                    dep_key, _cargo_fragment_parts(frag), None)
+                if r is not None and _valid_crate_name(r[0]):
+                    out[_norm_cargo(r[0])] = ManifestEntry(
+                        name=r[0], spec=r[1], section=section)
+    flush()
+    return out
+
+
+def _parse_cargo_entries(text: str) -> dict[str, ManifestEntry]:
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+        except Exception as e:
+            # Invalid TOML is an input error (exit 2 upstream), exactly
+            # as for pyproject.toml — never a silent fallback.
+            raise ValueError(f"invalid TOML: {e}") from e
+        if not isinstance(data, dict):
+            return {}
+        return _parse_cargo_entries_tomllib(data)
+    return _fallback_cargo_entries(text)
+
+
+def parse_cargo(text: str) -> dict[str, str]:
+    return {_norm_cargo(e.name): e.spec
+            for e in _parse_cargo_entries(text).values()}
+
+
 _ENTRY_PARSERS = {
     "package.json": _parse_package_json_entries,
     "requirements.txt": _parse_requirements_entries,
     "pyproject.toml": _parse_pyproject_entries,
     "package-lock.json": _parse_package_lock_entries,
+    "Cargo.toml": _parse_cargo_entries,
 }
 PARSERS = {
     "package.json": ("npm", parse_package_json),
     "requirements.txt": ("pypi", parse_requirements),
     "pyproject.toml": ("pypi", parse_pyproject),
     "package-lock.json": ("npm", parse_package_lock),
+    "Cargo.toml": ("cargo", parse_cargo),
 }
 ECOSYSTEMS = {fname: eco for fname, (eco, _p) in PARSERS.items()}
 
@@ -677,7 +922,7 @@ def load_manifests_from_dir(directory: str, collect_errors: bool = False) -> Man
 @dataclass
 class AddedDep:
     name: str            # as written in head manifest
-    ecosystem: str       # npm | pypi
+    ecosystem: str       # npm | pypi | cargo
     manifest: str
     version_spec: str = ""
     section_hint: str = ""
@@ -788,6 +1033,10 @@ def parse_diff_file(text: str) -> list[AddedDep]:
     * pyproject.toml: only quoted strings inside a *dependencies* array
       (project.dependencies / optional-dependencies / dependency-groups /
       poetry) count.
+    * Cargo.toml: only entry lines inside a dependency table
+      ([dependencies], [dev-/build-dependencies],
+      [workspace.dependencies], [target.*.dependencies]) count;
+      multi-line inline tables accumulate until their braces balance.
     * requirements.txt: requirement-style lines count.
     * Entries are keyed by (full manifest path, normalised name), so the
       same package added in one package and removed in another in a
@@ -806,10 +1055,15 @@ def parse_diff_file(text: str) -> list[AddedDep]:
     py_in_array = False
     py_section = ""
     py_table = ""
+    # Cargo.toml table state
+    cg_section: str | None = None
+    cg_pending = None
 
     def reset_context():
         nonlocal pj_section, pj_depth, py_in_array, py_section, py_table
+        nonlocal cg_section, cg_pending
         pj_section, pj_depth, py_in_array, py_section, py_table = None, 0, False, "", ""
+        cg_section, cg_pending = None, None
 
     for line in text.splitlines():
         if line.startswith("diff --git "):
@@ -851,6 +1105,17 @@ def parse_diff_file(text: str) -> list[AddedDep]:
         elif fname == "pyproject.toml":
             deps, py_in_array, py_section, py_table = _diff_pyproject_line(
                 content, sign, py_in_array, py_section, py_table)
+        elif fname == "Cargo.toml":
+            signed_deps, cg_section, cg_pending = _diff_cargo_line(
+                content, sign, cg_section, cg_pending)
+            for sgn, dep in signed_deps:
+                dep.manifest_path = current_path
+                key = (current_path, _norm_key(ecosystem, dep.name))
+                if sgn == "+":
+                    added[key] = dep
+                elif sgn == "-":
+                    removed.add(key)
+            continue
         else:  # requirements.txt
             if sign in "+-":
                 stripped = content.strip().split(" #")[0].strip()
@@ -966,9 +1231,80 @@ def _pyproject_array_deps(fragment: str, section: str) -> list[AddedDep]:
     return deps
 
 
+def _cargo_dep_from(key: str, value, section: str) -> AddedDep | None:
+    r = _cargo_resolve(key, value, None)
+    if r is None or not _valid_crate_name(r[0]):
+        return None
+    return AddedDep(name=r[0], ecosystem="cargo", manifest="Cargo.toml",
+                    version_spec=r[1], section_hint=section)
+
+
+def _diff_cargo_line(content: str, sign: str, section, pending):
+    """One Cargo.toml diff line -> ([(sign, AddedDep)], section, pending).
+
+    Only entry lines inside a dependency table count — [package],
+    [lib], profile and metadata lines never parse. Inline tables may
+    span lines: fragments accumulate in `pending` (with the sign of
+    their first line) until the braces balance. Workspace inheritance
+    cannot resolve in diff mode (no tree), so an inherited dep is
+    audited by name with an empty spec.
+    """
+    stripped = content.strip()
+    deps: list[tuple[str, AddedDep]] = []
+    if pending is not None:
+        key, frag, depth, psign = pending
+        frag += " " + stripped
+        depth += stripped.count("{") - stripped.count("}")
+        if depth <= 0:
+            dep = _cargo_dep_from(key, _cargo_fragment_parts(frag),
+                                  section or "")
+            if dep is not None:
+                deps.append((psign, dep))
+            return deps, section, None
+        return deps, section, (key, frag, depth, psign)
+    hm = re.match(r"\[\[?(.+?)\]\]?\s*$", stripped)
+    if hm:
+        return deps, _cargo_header_section(hm.group(1)), None
+    if section is None or sign not in "+-":
+        return deps, section, None
+    em = _CARGO_ENTRY_RE.match(stripped)
+    if not em:
+        return deps, section, None
+    key = em.group(2) or em.group(3) or em.group(1)
+    rest = em.group(4).strip()
+    if rest.startswith("{"):
+        depth = rest.count("{") - rest.count("}")
+        if depth > 0:
+            return deps, section, (key, rest, depth, sign)
+        dep = _cargo_dep_from(key, _cargo_fragment_parts(rest), section)
+        if dep is not None:
+            deps.append((sign, dep))
+    elif rest.startswith(('"', "'")):
+        q = rest[0]
+        end = rest.find(q, 1)
+        spec = rest[1:end] if end > 0 else rest.strip(q)
+        dep = _cargo_dep_from(key, spec, section)
+        if dep is not None:
+            deps.append((sign, dep))
+    elif "." in key:
+        dep_key, _, sub = key.partition(".")
+        if sub in ("version", "workspace", "package", "git", "path"):
+            frag = f"{sub} = {rest}" if sub != "workspace" \
+                else "workspace = true"
+            dep = _cargo_dep_from(
+                dep_key, _cargo_fragment_parts(frag), section)
+            if dep is not None:
+                deps.append((sign, dep))
+    return deps, section, None
+
+
 def _deps_from_diff_line(content: str, fname: str, ecosystem: str) -> list[AddedDep]:
     """Back-compat helper: parse one manifest diff content line in isolation."""
     content = content.strip().rstrip(",")
+    if fname == "Cargo.toml":
+        _, sec, pend = _diff_cargo_line("[dependencies]", " ", None, None)
+        signed, _, _ = _diff_cargo_line(content, "+", sec, pend)
+        return [d for _s, d in signed]
     if fname == "package.json":
         deps, _, _ = _diff_package_json_line(
             '"dependencies": {' + content + "}", "+", None, 0) \
@@ -1128,7 +1464,7 @@ class FakeRegistry:
 
     @staticmethod
     def _key(eco: str, name: str) -> str:
-        return _norm_pypi(name) if eco == "pypi" else name.lower()
+        return _norm_key(eco, name)
 
     @classmethod
     def from_fixture_dir(cls, directory: str,
@@ -1147,7 +1483,8 @@ class FakeRegistry:
                 if not isinstance(raw, dict):
                     raise ValueError(f"malformed registry fixture {path}: not an object")
                 eco, name = raw.get("ecosystem"), raw.get("name")
-                if eco not in ("npm", "pypi") or not isinstance(name, str) or not name:
+                if eco not in ("npm", "pypi", "cargo") \
+                        or not isinstance(name, str) or not name:
                     raise ValueError(
                         f"malformed registry fixture {path}: bad ecosystem/name")
                 exists = raw.get("exists")
@@ -1224,6 +1561,8 @@ class LiveRegistry:
         try:
             if ecosystem == "npm":
                 return self._npm(name)
+            if ecosystem == "cargo":
+                return self._crates_io(name)
             return self._pypi(name)
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -1281,6 +1620,64 @@ class LiveRegistry:
         downloads = self._pypistats_weekly_downloads(name)
         return RegistryInfo(exists=True, created=created,
                             weekly_downloads=downloads)
+
+    def _crates_io(self, name: str) -> RegistryInfo:
+        quoted = urllib.parse.quote(_norm_cargo(name), safe="-")
+        data = self._get_json(f"https://crates.io/api/v1/crates/{quoted}")
+        if not isinstance(data, dict) or not isinstance(data.get("crate"), dict) \
+                or not isinstance(data["crate"].get("name"), str):
+            return RegistryInfo(exists=None, error="malformed-response")
+        crate = data["crate"]
+        # The payload must be ABOUT the requested crate (crates.io
+        # names fold case and '-'/'_', like our key normalisation).
+        if _norm_cargo(crate["name"]) != _norm_cargo(name):
+            return RegistryInfo(exists=None, error="malformed-response")
+        created = crate.get("created_at")
+        if not isinstance(created, str):
+            created = None
+        downloads = self._crates_weekly_downloads(name)
+        return RegistryInfo(exists=True, created=created,
+                            weekly_downloads=downloads)
+
+    def _crates_weekly_downloads(self, name: str) -> int | None:
+        """Weekly downloads from the crates.io API's documented
+        per-version daily download series:
+        GET https://crates.io/api/v1/crates/<name>/downloads ->
+        {"version_downloads": [{"date": "YYYY-MM-DD", "downloads": int,
+        "version_id": int}, ...]} covering the last 90 days. The weekly
+        figure is the sum over the last 7 days (today included), across
+        all versions. Shape is validated defensively; any malformation
+        degrades the count to unknown, never a fabricated number."""
+        try:
+            quoted = urllib.parse.quote(_norm_cargo(name), safe="-")
+            data = self._get_json(
+                f"https://crates.io/api/v1/crates/{quoted}/downloads")
+        except Exception:
+            return None
+        if not isinstance(data, dict):
+            return None
+        series = data.get("version_downloads")
+        if not isinstance(series, list) or len(series) > 100_000:
+            return None
+        from datetime import date as _date
+        today = datetime.now(timezone.utc).date()
+        total = 0
+        for entry in series:
+            if not isinstance(entry, dict):
+                return None
+            value = entry.get("downloads")
+            if type(value) is not int or not (0 <= value <= 10**12):
+                return None  # bool, string, negative or absurd: not a count
+            day = entry.get("date")
+            if not isinstance(day, str):
+                return None
+            try:
+                when = _date.fromisoformat(day[:10])
+            except ValueError:
+                return None
+            if 0 <= (today - when).days <= 6:
+                total += value
+        return total if total <= 10**12 else None
 
     def _pypistats_weekly_downloads(self, name: str) -> int | None:
         """Weekly downloads from pypistats.org's documented public API:
@@ -1358,6 +1755,7 @@ class HeadTreeCache:
         self.root = root
         self.files: list[tuple[str, str]] = []        # (ext, text)
         self.config_texts: list[str] = []
+        self.rs_files: list[str] = []                 # cargo check only
         self.file_count = 0
         self.truncated = False
         self._built = False
@@ -1394,6 +1792,15 @@ class HeadTreeCache:
                         root_real + os.sep):
                     continue  # symlinked file escaping head root: not followed
                 ext = os.path.splitext(fname)[1].lower()
+                if ext == ".rs":
+                    # Rust sources ride along for the cargo import
+                    # check only: not counted in file_count and never
+                    # added to files/config_texts, so the npm/PyPI
+                    # scan accounting (caps, notes) is unchanged.
+                    text = _read_capped(path, MAX_SOURCE_FILE_BYTES)
+                    if text is not None:
+                        self.rs_files.append(text)
+                    continue
                 is_src = ext in _JS_EXTS | _PY_EXTS
                 is_cfg = _is_config_file(fname)
                 if not is_src and not is_cfg:
@@ -1432,6 +1839,12 @@ def import_names_for(dep: AddedDep) -> tuple[list[str], bool]:
         if key in PYPI_ALIASES:
             return PYPI_ALIASES[key], True
         return [dep.name, _norm_pypi(dep.name).replace("-", "_")], False
+    if dep.ecosystem == "cargo":
+        # A crate's library target defaults to the crate name with
+        # '-' folded to '_' (a custom [lib] name cannot be seen from
+        # the dependency entry, so the default is what is checked).
+        lib = dep.name.replace("-", "_")
+        return ([lib] if lib == dep.name else [lib, dep.name]), True
     return [dep.name], True
 
 
@@ -1458,6 +1871,30 @@ def _import_patterns(name: str) -> list[re.Pattern]:
     ]
 
 
+def _check_imported_cargo(dep: AddedDep, cache: HeadTreeCache):
+    """Rust usage evidence: `use <lib>`, `use <lib>::...`,
+    `extern crate <lib>`, or a `<lib>::` path in any .rs source.
+    No Rust sources in the tree -> unknown (None): usage of a Rust
+    dep cannot be judged from a tree that has none."""
+    if not cache.rs_files:
+        return None
+    names, _known = import_names_for(dep)
+    patterns = []
+    for n in names:
+        esc = re.escape(n)
+        patterns += [
+            re.compile(r"(?:^|;)\s*use\s+" + esc + r"(?:\s|;|::|$)",
+                       re.MULTILINE),
+            re.compile(r"\bextern\s+crate\s+" + esc + r"\b"),
+            re.compile(r"\b" + esc + r"::"),
+        ]
+    for text in cache.rs_files:
+        for pat in patterns:
+            if pat.search(text):
+                return True
+    return False
+
+
 def check_imported(dep: AddedDep, head_dir: str | None,
                    cache: HeadTreeCache | None = None):
     """True = imported, "referenced" = named in a config file,
@@ -1467,6 +1904,8 @@ def check_imported(dep: AddedDep, head_dir: str | None,
     if cache is None:
         cache = HeadTreeCache(head_dir)
     cache.ensure()
+    if dep.ecosystem == "cargo":
+        return _check_imported_cargo(dep, cache)
     names, alias_known = import_names_for(dep)
     patterns = [p for n in names for p in _import_patterns(n)]
     for _ext, text in cache.files:
@@ -1697,7 +2136,8 @@ def render_comment(results: list[DepResult], notes: list[str] | None = None) -> 
                  "Socket); its delta is diff-scoping + import-usage + this "
                  "one review comment. Download counts are \"unknown\" where "
                  "no API provides them (PyPI counts in --live mode come "
-                 "from pypistats)._")
+                 "from pypistats; crates.io counts are summed from its "
+                 "per-day download series)._")
     return "\n".join(lines) + "\n"
 
 

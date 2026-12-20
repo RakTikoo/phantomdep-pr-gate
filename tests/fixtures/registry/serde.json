@@ -1,0 +1,7 @@
+{
+  "ecosystem": "cargo",
+  "name": "serde",
+  "exists": true,
+  "created": "2015-07-01T00:00:00.000Z",
+  "weekly_downloads": 4000000
+}
