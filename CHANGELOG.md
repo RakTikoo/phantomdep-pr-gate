@@ -2,7 +2,26 @@
 
 All notable changes to PhantomDep PR Gate, newest first. Versions are
 the GitHub tags/releases on this repo; consumers pin a version with
-`uses: RakTikoo/phantomdep-pr-gate@v0.3.2`.
+`uses: RakTikoo/phantomdep-pr-gate@v0.3.3`.
+
+## v0.3.3 — 2026-12-20
+
+- **Cargo.toml / crates.io coverage:** `Cargo.toml` is now a
+  first-class manifest in every mode (directory, git-ref and
+  `--diff-file`). `dependencies`, `dev-dependencies`,
+  `build-dependencies`, `target.*.dependencies` and
+  `workspace.dependencies` are audited against crates.io with the
+  same verdicts and exit policy as npm/PyPI: existence, age
+  (`NEWBORN`), typo distance against a built-in list of ~50 popular
+  crates, weekly downloads in `--live` mode (summed from the
+  crates.io per-day download series) and Rust import usage (`use` /
+  `extern crate` in the head tree's `.rs` sources). Renamed deps
+  (`package = "..."`) are audited under their real crate name;
+  `workspace = true` inheritance resolves against the same file's
+  `[workspace.dependencies]`; path, git and alternate-registry deps
+  are `SKIPPED-NONREGISTRY`; `[patch]` tables are not parsed.
+  Offline mode is unchanged — crates report registry-unknown unless
+  `--live` or registry fixtures are given. 142 tests (19 new).
 
 ## v0.3.2 — 2026-12-17
 
