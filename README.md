@@ -8,7 +8,7 @@
 
 **One job: audit only the dependencies a pull request *adds*.**
 
-**Install in one step:** `pip install git+https://github.com/RakTikoo/phantomdep-pr-gate`,
+**Install in one step:** `pip install phantomdep-pr-gate`,
 then run `phantomdep --base origin/main --head HEAD --live`. Full
 options are under [Install](#install).
 
@@ -92,12 +92,14 @@ uses: RakTikoo/phantomdep-pr-gate@v0.3.3
 **pip / pipx — the `phantomdep` command:**
 
 ```bash
-pip install git+https://github.com/RakTikoo/phantomdep-pr-gate
+pip install phantomdep-pr-gate
 # or, isolated:
 pipx install git+https://github.com/RakTikoo/phantomdep-pr-gate
 
 phantomdep --base origin/main --head HEAD --live
 ```
+
+From source: `pip install git+https://github.com/RakTikoo/phantomdep-pr-gate`
 
 With uv:
 
@@ -105,7 +107,7 @@ With uv:
 uv tool install git+https://github.com/RakTikoo/phantomdep-pr-gate
 ```
 
-Not on PyPI — the git URL is the package source. Stdlib only, so
+Stdlib only, so
 nothing else gets installed with it.
 
 **Clone — run the single file directly:**

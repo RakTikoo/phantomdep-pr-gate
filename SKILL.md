@@ -21,14 +21,16 @@ it. Nothing from the PR is installed or executed.
 The `phantomdep` command (standard library only), via pip, pipx or uv:
 
 ```bash
-pip install git+https://github.com/RakTikoo/phantomdep-pr-gate
+pip install phantomdep-pr-gate
 # or, isolated:
 pipx install git+https://github.com/RakTikoo/phantomdep-pr-gate
 # or with uv:
 uv tool install git+https://github.com/RakTikoo/phantomdep-pr-gate
 ```
 
-Not on PyPI — the git URL is the package source. Or use it with no
+From source: `pip install git+https://github.com/RakTikoo/phantomdep-pr-gate`
+
+Or use it with no
 install at all as a GitHub Action:
 
 ```yaml
