@@ -2150,6 +2150,109 @@ def results_to_json(results: list[DepResult], notes: list[str] | None = None) ->
                       indent=2, sort_keys=True) + "\n"
 
 
+_SARIF_VERDICT_TEXT = {
+    "NOT-FOUND": "Package does not exist in its registry.",
+    "SUSPECT-TYPO": "Package name is a close typo of a popular package with weak registry evidence.",
+    "TYPO-LOOKALIKE": "Package name closely resembles a popular package but is established.",
+    "NEWBORN": "Package was published less than 30 days ago.",
+    "LOW-DOWNLOADS": "Package has fewer than 1000 weekly downloads.",
+    "UNUSED": "Package is declared but not imported in the head sources.",
+    "UNKNOWN-REGISTRY": "Registry lookup returned no answer; existence is unknown.",
+    "SKIPPED-NONREGISTRY": "Non-registry spec was not audited against a registry.",
+    "NOT-AUDITED": "Added dependency beyond the audit cap was not checked.",
+    "OK": "No issues found.",
+}
+
+
+def _sarif_uri(path: str) -> str:
+    return str(path).replace("\\", "/")
+
+
+def _sarif_rule_id(verdicts: list[str]) -> str:
+    return ", ".join(verdicts) if verdicts else "OK"
+
+
+def _sarif_level(r: DepResult) -> str:
+    if r.blocking:
+        return "error"
+    if r.verdicts == ["OK"]:
+        return "note"
+    return "warning"
+
+
+def results_to_sarif(results: list[DepResult], notes: list[str] | None = None) -> str:
+    rules = []
+    seen_rules: set[str] = set()
+    sarif_results = []
+    for r in results:
+        rule_id = _sarif_rule_id(r.verdicts)
+        if rule_id not in seen_rules:
+            seen_rules.add(rule_id)
+            text = " ".join(_SARIF_VERDICT_TEXT.get(v, v) for v in r.verdicts) or "No issues found."
+            rules.append({
+                "id": rule_id,
+                "name": rule_id,
+                "shortDescription": {"text": text},
+                "fullDescription": {"text": text},
+                "properties": {"precision": "high"},
+            })
+        line = (
+            f"{r.name} ({r.ecosystem}, {r.manifest_path or r.manifest}"
+            + (f", section: {r.section}" if r.section else "")
+            + f"): {', '.join(r.verdicts)}"
+            f" | exists={_fmt(r.exists)} age={_fmt(r.age_days, 'd')}"
+            f" weekly_downloads={_fmt(r.weekly_downloads)}"
+            f" imported={_fmt(r.imported)}"
+            + (f" | typo-of: {r.typo_match} (distance {r.typo_distance})"
+               if r.typo_match else ""))
+        sarif_results.append({
+            "ruleId": rule_id,
+            "level": _sarif_level(r),
+            "message": {"text": line},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": _sarif_uri(r.manifest_path or r.manifest)},
+                },
+            }],
+            "properties": {
+                "package": r.name,
+                "name": r.name,
+                "ecosystem": r.ecosystem,
+                "verdicts": list(r.verdicts),
+                "blocking": r.blocking,
+                "manifest": r.manifest_path or r.manifest,
+                "manifest_path": r.manifest_path or r.manifest,
+                "version_spec": r.version_spec,
+                "exists": r.exists,
+                "age_days": r.age_days,
+                "weekly_downloads": r.weekly_downloads,
+                "imported": r.imported,
+                "typo_match": r.typo_match,
+                "typo_distance": r.typo_distance,
+                "section": r.section,
+            },
+        })
+    run = {
+        "tool": {"driver": {
+            "name": "PhantomDep PR Gate",
+            "version": VERSION,
+            "semanticVersion": VERSION,
+            "informationUri": "https://github.com/RakTikoo/phantomdep-pr-gate",
+            "rules": rules,
+        }},
+        "results": sarif_results,
+        "properties": {
+            "exit_code": exit_code_for(results),
+            "notes": notes or [],
+        },
+    }
+    return json.dumps({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [run],
+    }, indent=2, sort_keys=True) + "\n"
+
+
 # -------------------------------------------------------------------- CLI ----
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="phantomdep",
@@ -2166,7 +2269,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--registry-fixtures",
                     help="dir of captured registry JSON fixtures (offline mode)")
     ap.add_argument("--comment-out", help="write markdown PR comment to this file")
-    ap.add_argument("--json", action="store_true", help="emit JSON to stdout")
+    output_group = ap.add_mutually_exclusive_group()
+    output_group.add_argument("--json", action="store_true", help="emit JSON to stdout")
+    output_group.add_argument("--sarif", action="store_true",
+                              help="emit a SARIF 2.1.0 log to stdout")
     args = ap.parse_args(argv)
 
     head_dir = args.head_dir
@@ -2226,8 +2332,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.comment_out:
         with open(args.comment_out, "w", encoding="utf-8") as fh:
             fh.write(render_comment(results, notes=notes))
-    sys.stdout.write(results_to_json(results, notes=notes) if args.json
-                     else render_text(results, notes=notes))
+    if args.sarif:
+        sys.stdout.write(results_to_sarif(results, notes=notes))
+    elif args.json:
+        sys.stdout.write(results_to_json(results, notes=notes))
+    else:
+        sys.stdout.write(render_text(results, notes=notes))
     return exit_code_for(results)
 
 

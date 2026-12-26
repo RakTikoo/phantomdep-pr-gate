@@ -44,7 +44,7 @@ For each added dependency in `package.json`, `requirements.txt`,
   crate's library name (the crate name with `-` folded to `_`); a tree
   with no Rust sources reports `imported=unknown` for crates.
 
-Output is one markdown PR comment (`--comment-out`), plus text or `--json`.
+Output is one markdown PR comment (`--comment-out`), plus text, `--json`, or `--sarif`.
 
 > **Honesty note — the core check is NOT unique.** Existence / typosquat
 > vetting of package names already exists: **pkgguard-cli** vets
@@ -147,10 +147,22 @@ python3 phantomdep.py --base-dir base --head-dir head --live
 # From git refs, or from a saved unified diff
 python3 phantomdep.py --base origin/main --head HEAD --live
 python3 phantomdep.py --diff-file pr.diff --head-dir . --live
+
+# SARIF 2.1.0 log for code-scanning dashboards (instead of text or --json)
+python3 phantomdep.py --base-dir path/to/base --head-dir path/to/head \
+    --registry-fixtures tests/fixtures/registry --sarif > phantomdep.sarif
 ```
 
 Without `--live` and without `--registry-fixtures`, every registry field
 is reported as `unknown` — PhantomDep never guesses offline.
+
+`--sarif` emits a SARIF 2.1.0 log with one result per entry in the
+`--json` report (same exit code). Each result carries the package,
+ecosystem, verdict list and evidence in `properties`, with `ruleId` set
+to the dep's verdicts, a `locations` entry pointing at its manifest,
+and a level of `error` for blocking findings, `warning` for advisory
+verdicts, or `note` for `OK`. `--sarif` and `--json` are mutually
+exclusive.
 
 ## Manifest coverage
 
@@ -310,7 +322,7 @@ standard ties the skill's name to its folder.
 ## Tests
 
 ```bash
-python3 run_tests.py   # 142 tests, zero deps, zero network (FakeRegistry;
+python3 run_tests.py   # 146 tests, zero deps, zero network (FakeRegistry;
                        # LiveRegistry + pypistats + crates.io parsing is
                        # tested with mocked urlopen against
                        # captured-shape payloads)

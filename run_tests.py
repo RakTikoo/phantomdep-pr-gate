@@ -405,6 +405,85 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self._cli().returncode, 2)
 
 
+class SarifTests(unittest.TestCase):
+    def _cli(self, *argv):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "phantomdep.py"), *argv],
+                              capture_output=True, text=True, timeout=30)
+
+    def _pair_args(self, scenario):
+        return ("--base-dir", os.path.join(FIX, scenario, "base"),
+                "--head-dir", os.path.join(FIX, scenario, "head"),
+                "--registry-fixtures", REGDIR)
+
+    def test_sarif_blocking_finding_matches_json(self):
+        args = self._pair_args("02-typo-pypi")
+        rj = self._cli(*args, "--json")
+        rs = self._cli(*args, "--sarif")
+        self.assertEqual(rs.returncode, rj.returncode)
+        self.assertEqual(rs.returncode, 1, rs.stderr)
+        report = json.loads(rj.stdout)
+        sarif = json.loads(rs.stdout)
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertIn("sarif-2.1.0", sarif["$schema"])
+        run = sarif["runs"][0]
+        self.assertEqual(len(run["results"]), len(report["results"]))
+        rule_ids = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
+        for entry, res in zip(report["results"], run["results"]):
+            self.assertEqual(res["ruleId"], ", ".join(entry["verdicts"]))
+            self.assertIn(res["ruleId"], rule_ids)
+            self.assertEqual(res["properties"]["package"], entry["name"])
+            self.assertEqual(res["properties"]["ecosystem"], entry["ecosystem"])
+            self.assertEqual(res["properties"]["verdicts"], entry["verdicts"])
+            self.assertEqual(res["properties"]["blocking"], entry["blocking"])
+            self.assertEqual(
+                res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                entry["manifest_path"].replace("\\", "/"))
+        req = next(res for res in run["results"]
+                   if res["properties"]["package"] == "reqeusts")
+        self.assertEqual(req["level"], "error")
+        self.assertIn("NOT-FOUND", req["message"]["text"])
+        self.assertEqual(run["properties"]["exit_code"], 1)
+
+    def test_sarif_warning_and_clean_levels(self):
+        args = self._pair_args("12-typo-lookalike-npm")
+        rj = self._cli(*args, "--json")
+        rs = self._cli(*args, "--sarif")
+        self.assertEqual(rs.returncode, rj.returncode)
+        self.assertEqual(rs.returncode, 0, rs.stderr)
+        report = json.loads(rj.stdout)
+        sarif = json.loads(rs.stdout)
+        run = sarif["runs"][0]
+        self.assertEqual(len(run["results"]), len(report["results"]))
+        self.assertIn("warning", [res["level"] for res in run["results"]])
+
+        args_ok = self._pair_args("10-requirements-clean")
+        rj_ok = self._cli(*args_ok, "--json")
+        rs_ok = self._cli(*args_ok, "--sarif")
+        self.assertEqual(rs_ok.returncode, rj_ok.returncode)
+        self.assertEqual(rs_ok.returncode, 0, rs_ok.stderr)
+        report_ok = json.loads(rj_ok.stdout)
+        sarif_ok = json.loads(rs_ok.stdout)
+        results_ok = sarif_ok["runs"][0]["results"]
+        self.assertEqual(len(results_ok), len(report_ok["results"]))
+        self.assertEqual([res["level"] for res in results_ok], ["note"])
+        self.assertEqual(results_ok[0]["ruleId"], "OK")
+
+    def test_sarif_and_json_are_mutually_exclusive(self):
+        r = self._cli(*self._pair_args("10-requirements-clean"),
+                      "--json", "--sarif")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+
+    def test_results_to_sarif_direct(self):
+        _, results = run_pair("02-typo-pypi")
+        sarif = json.loads(pd.results_to_sarif(results))
+        self.assertEqual(sarif["version"], "2.1.0")
+        run = sarif["runs"][0]
+        self.assertEqual(len(run["results"]), len(results))
+        self.assertEqual(run["results"][0]["ruleId"],
+                         ", ".join(results[0].verdicts))
+
+
 def _audit_one(name, eco, info, spec="^1.0.0", head=None):
     reg = pd.FakeRegistry({(eco, name): info})
     dep = pd.AddedDep(name=name, ecosystem=eco, manifest="package.json"
