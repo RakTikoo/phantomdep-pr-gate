@@ -32,10 +32,14 @@ For each added dependency in `package.json`, `requirements.txt`,
   mode degrades to `unknown`
 - **Typo distance** — Levenshtein distance 1–2 to a built-in list of ~50
   popular packages per ecosystem, when the added name is not itself that
-  popular name. Blocking requires strong evidence (see the typo policy
-  under Verdicts): established lookalikes such as `preact`, `ms`, `black`
-  get the warning `TYPO-LOOKALIKE`, never a block. Scoped names are only
-  compared with scoped names (`@babel/core` does not make `core` popular)
+  popular name. When an edit is a keyboard-adjacent or homoglyph
+  substitution, the finding evidence names it in text and JSON output
+  (e.g. `homoglyph substitution: 1 for l` for `1odash`); the distance and
+  verdict policy are unchanged. Blocking requires strong evidence (see the
+  typo policy under Verdicts): established lookalikes such as `preact`,
+  `ms`, `black` get the warning `TYPO-LOOKALIKE`, never a block. Scoped
+  names are only compared with scoped names (`@babel/core` does not make
+  `core` popular)
 - **Actually imported?** — greps the head tree for `import` / `require` /
   `from … import` of the package (with a small alias map, e.g.
   `scikit-learn` → `sklearn`; an unknown alias for a hyphenated PyPI name

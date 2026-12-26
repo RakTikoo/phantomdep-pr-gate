@@ -211,6 +211,97 @@ def closest_popular(name: str, ecosystem: str):
     return best
 
 
+# ------------------------------------------------------ typo evidence ---
+KEYBOARD_ROWS = ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm")
+HOMOGLYPH_PAIRS = frozenset({
+    ("1", "l"), ("1", "i"), ("0", "o"), ("3", "e"), ("5", "s"),
+    ("7", "t"), ("8", "b"), ("6", "b"), ("9", "g"),
+    ("!", "i"), ("!", "l"), ("|", "l"), ("|", "i"), ("$", "s"), ("@", "a"),
+    ("\u0430", "a"), ("\u0435", "e"), ("\u043e", "o"), ("\u0440", "p"),
+    ("\u0441", "c"), ("\u0443", "y"), ("\u0445", "x"), ("\u0456", "i"),
+    ("\u0458", "j"), ("\u0455", "s"),
+})
+
+
+def _keyboard_neighbors() -> dict[str, set[str]]:
+    neighbors: dict[str, set[str]] = {}
+    for row in KEYBOARD_ROWS:
+        for i, ch in enumerate(row):
+            neighbors.setdefault(ch, set())
+            if i > 0:
+                neighbors[ch].add(row[i - 1])
+            if i + 1 < len(row):
+                neighbors[ch].add(row[i + 1])
+    return neighbors
+
+
+_KEYBOARD_NEIGHBORS = _keyboard_neighbors()
+
+
+def _substitution_evidence(added_ch: str, popular_ch: str) -> str | None:
+    pair = (added_ch, popular_ch)
+    if pair in HOMOGLYPH_PAIRS or (popular_ch, added_ch) in HOMOGLYPH_PAIRS:
+        return f"homoglyph substitution: {added_ch} for {popular_ch}"
+    if popular_ch in _KEYBOARD_NEIGHBORS.get(added_ch, ()):
+        return f"keyboard-adjacent substitution: {added_ch} for {popular_ch}"
+    return None
+
+
+def _typo_substitutions(added: str, popular: str) -> list[tuple[str, str]]:
+    """Substitutions along the aligned edit path from added to popular.
+
+    An adjacent swap is one transposition, not two substitutions, so it is
+    left with plain distance evidence like other non-keyboard/homoglyph edits.
+    """
+    if len(added) == len(popular):
+        diffs = [i for i in range(len(added)) if added[i] != popular[i]]
+        if (len(diffs) == 2 and diffs[1] == diffs[0] + 1
+                and added[diffs[0]] == popular[diffs[1]]
+                and added[diffs[1]] == popular[diffs[0]]):
+            return []
+    rows, cols = len(added) + 1, len(popular) + 1
+    dp = [[0] * cols for _ in range(rows)]
+    for i in range(rows):
+        dp[i][0] = i
+    for j in range(cols):
+        dp[0][j] = j
+    for i in range(1, rows):
+        for j in range(1, cols):
+            cost = 0 if added[i - 1] == popular[j - 1] else 1
+            dp[i][j] = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+                           dp[i - 1][j - 1] + cost)
+    subs: list[tuple[str, str]] = []
+    i, j = rows - 1, cols - 1
+    while i > 0 or j > 0:
+        if (i > 0 and j > 0 and added[i - 1] == popular[j - 1]
+                and dp[i][j] == dp[i - 1][j - 1]):
+            i -= 1
+            j -= 1
+        elif (i > 0 and j > 0 and added[i - 1] != popular[j - 1]
+                and dp[i][j] == dp[i - 1][j - 1] + 1):
+            subs.append((added[i - 1], popular[j - 1]))
+            i -= 1
+            j -= 1
+        elif i > 0 and dp[i][j] == dp[i - 1][j] + 1:
+            i -= 1
+        else:
+            j -= 1
+    subs.reverse()
+    return subs
+
+
+def typo_evidence(name: str, popular_name: str, ecosystem: str) -> str:
+    """Describe keyboard-adjacent and/or homoglyph substitutions, if any."""
+    added = _norm_key(ecosystem, name)
+    popular = _norm_key(ecosystem, popular_name)
+    notes: list[str] = []
+    for added_ch, popular_ch in _typo_substitutions(added, popular):
+        note = _substitution_evidence(added_ch, popular_ch)
+        if note and note not in notes:
+            notes.append(note)
+    return "; ".join(notes)
+
+
 def _norm_pypi(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -1939,6 +2030,7 @@ class DepResult:
     verdicts: list[str] = field(default_factory=list)
     section: str = ""
     manifest_path: str = ""
+    typo_evidence: str = ""
 
     @property
     def blocking(self) -> bool:
@@ -1979,6 +2071,8 @@ def audit_dep(dep: AddedDep, registry, head_dir: str | None,
     if age_days is not None and age_days < 0:
         age_days = None  # registry clock nonsense -> unknown, never NEWBORN
     typo = closest_popular(dep.name, dep.ecosystem)
+    typo_note = (typo_evidence(dep.name, typo[0], dep.ecosystem)
+                 if typo else "")
     imported = check_imported(dep, head_dir, cache=cache)
     verdicts: list[str] = []
     if info.exists is False:
@@ -2014,7 +2108,8 @@ def audit_dep(dep: AddedDep, registry, head_dir: str | None,
         typo_match=typo[0] if typo else None,
         typo_distance=typo[1] if typo else None,
         imported=imported, verdicts=verdicts,
-        section=dep.section_hint, manifest_path=dep.manifest_path or dep.manifest)
+        section=dep.section_hint, manifest_path=dep.manifest_path or dep.manifest,
+        typo_evidence=typo_note)
 
 
 def audit(added: list[AddedDep], registry, head_dir: str | None,
@@ -2069,7 +2164,8 @@ def render_text(results: list[DepResult], notes: list[str] | None = None) -> str
             f" | exists={_fmt(r.exists)} age={_fmt(r.age_days, 'd')}"
             f" weekly_downloads={_fmt(r.weekly_downloads)}"
             f" imported={_fmt(r.imported)}"
-            + (f" | typo-of: {r.typo_match} (distance {r.typo_distance})"
+            + (f" | typo-of: {r.typo_match} (distance {r.typo_distance}"
+               + (f"; {r.typo_evidence}" if r.typo_evidence else "") + ")"
                if r.typo_match else ""))
     if skipped:
         lines.append("Skipped (non-registry specs — not audited against a "
@@ -2102,7 +2198,9 @@ def render_comment(results: list[DepResult], notes: list[str] | None = None) -> 
             lines.append(
                 f"| `{_esc_pipe(r.name)}` | {r.ecosystem} | `{_esc_pipe(r.manifest_path or r.manifest)}` | {_esc_pipe(r.section or '—')} "
                 f"| {', '.join(r.verdicts)} "
-                + (f"(close to `{_esc_pipe(r.typo_match)}`)" if r.typo_match else "")
+                + (f"(close to `{_esc_pipe(r.typo_match)}`"
+                   + (f": {r.typo_evidence}" if r.typo_evidence else "") + ")"
+                   if r.typo_match else "")
                 + f"| {_fmt(r.age_days, ' days')} | {_fmt(r.weekly_downloads)} "
                   f"| {_fmt(r.imported)} |")
     blocking = [r.name for r in results if r.blocking]
