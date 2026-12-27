@@ -477,6 +477,61 @@ class TypoGuardTests(unittest.TestCase):
                             "@babel/core")
 
 
+class TypoEvidenceTests(unittest.TestCase):
+    def test_homoglyph_substitution_noted_in_text_and_json(self):
+        r = _audit_one("1odash", "npm", pd.RegistryInfo(exists=False))
+        self.assertEqual(r.typo_match, "lodash")
+        self.assertEqual(r.typo_distance, 1)
+        self.assertIn("SUSPECT-TYPO", r.verdicts)
+        self.assertEqual(r.typo_evidence, "homoglyph substitution: 1 for l")
+        self.assertIn("homoglyph substitution: 1 for l", pd.render_text([r]))
+        self.assertIn("homoglyph substitution: 1 for l",
+                      pd.render_comment([r]))
+        data = json.loads(pd.results_to_json([r]))
+        self.assertEqual(data["exit_code"], 1)
+        self.assertEqual(data["results"][0]["typo_evidence"],
+                         "homoglyph substitution: 1 for l")
+
+    def test_keyboard_adjacent_substitution_noted(self):
+        r = _audit_one("lodadh", "npm", pd.RegistryInfo(exists=False))
+        self.assertEqual(r.typo_match, "lodash")
+        self.assertIn("SUSPECT-TYPO", r.verdicts)
+        self.assertEqual(r.typo_evidence,
+                         "keyboard-adjacent substitution: d for s")
+        self.assertIn("keyboard-adjacent substitution: d for s",
+                      pd.render_text([r]))
+        r2 = _audit_one("reqyests", "pypi", pd.RegistryInfo(exists=False))
+        self.assertEqual(r2.typo_match, "requests")
+        self.assertEqual(r2.typo_evidence,
+                         "keyboard-adjacent substitution: y for u")
+
+    def test_plain_and_transposition_keep_plain_evidence(self):
+        plain = _audit_one("lodfsh", "npm", pd.RegistryInfo(exists=False))
+        self.assertEqual(plain.typo_match, "lodash")
+        self.assertEqual(plain.typo_evidence, "")
+        self.assertIn("typo-of: lodash (distance 1)", pd.render_text([plain]))
+        self.assertNotIn("substitution", pd.render_text([plain]))
+        # an adjacent swap is a transposition even when the two letters
+        # (a/s) are keyboard neighbours, so it is not labelled as one.
+        swapped = _audit_one("lodahs", "npm", pd.RegistryInfo(exists=False))
+        self.assertEqual(swapped.typo_distance, 2)
+        self.assertEqual(swapped.typo_evidence, "")
+        # reqeusts vs requests (transposition) keeps its old text evidence
+        req = _audit_one("reqeusts", "pypi", pd.RegistryInfo(exists=False))
+        self.assertEqual(req.typo_evidence, "")
+        self.assertEqual(req.verdicts, ["NOT-FOUND", "SUSPECT-TYPO"])
+        self.assertIn("typo-of: requests (distance 2)", pd.render_text([req]))
+
+    def test_verdict_policy_unchanged_for_flagged_shapes(self):
+        for name, eco in (("1odash", "npm"), ("lodadh", "npm"),
+                          ("reqyests", "pypi")):
+            old = _audit_one(name, eco, pd.RegistryInfo(
+                exists=True, created=OLD, weekly_downloads=5))
+            self.assertIn("TYPO-LOOKALIKE", old.verdicts, name)
+            self.assertFalse(old.blocking, name)
+            self.assertTrue(old.typo_evidence, name)
+
+
 class NonRegistryTests(unittest.TestCase):
     def test_all_spec_forms_skipped(self):
         forms = ["workspace:*", "workspace:^1.0.0", "file:../local",

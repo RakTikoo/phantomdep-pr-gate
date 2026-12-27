@@ -38,7 +38,9 @@ token. Nothing below should be read as claiming the core check is new.
   earliest PyPI release `upload_time`), weekly downloads (npm API; PyPI
   JSON API has none → honestly `unknown`), typo distance (stdlib
   Levenshtein, distance 1–2 vs ~50 popular names per ecosystem, added name
-  itself excluded), import usage (grep of head tree, `node_modules`/`.git`
+  itself excluded; keyboard-adjacent/homoglyph substitutions reported as
+  finding evidence without changing the distance or verdict),
+  import usage (grep of head tree, `node_modules`/`.git`
   excluded, PyPI alias map e.g. `scikit-learn`→`sklearn`,
   `pillow`→`PIL`; unknown hyphenated-PyPI alias → `imported=unknown`).
 - **Verdicts:** `OK` / `NEWBORN` (<30 d) / `LOW-DOWNLOADS` (<1000/wk,
@@ -144,7 +146,9 @@ test covers it.
   re-exports through barrels, plugin-loaded deps, CLI-only devDeps and
   type-only packages can read as `UNUSED` (advisory only, never blocks).
 - Typo detection uses a fixed ~50-name popular list per ecosystem;
-  distance is plain Levenshtein (no keyboard/homoglyph weighting).
+  distance is unweighted Levenshtein. Keyboard-adjacent and homoglyph
+  substitutions are classified in the finding evidence (text and JSON),
+  but they do not change the distance or the verdict policy.
 - Age uses first-publish time, which registries can make misleading
   (name re-registration, transferred ownership are not detected).
 - PyPI download counts were `unknown` in every mode in v0.1
