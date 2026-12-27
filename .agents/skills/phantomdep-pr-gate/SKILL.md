@@ -62,8 +62,10 @@ phantomdep --base-dir path/to/base --head-dir path/to/head --registry-fixtures p
 ```
 
 Add `--json` for a machine-readable report, or `--comment-out file.md`
-to write the PR-comment Markdown. A saved unified diff can be audited
-with `--diff-file pr.diff --head-dir .`.
+to write the PR-comment Markdown. Add `--sarif` instead of `--json`
+for a SARIF 2.1.0 log for code-scanning dashboards (one result per
+report entry; `--sarif` and `--json` cannot be used together). A saved
+unified diff can be audited with `--diff-file pr.diff --head-dir .`.
 
 ## Reading the results
 
@@ -83,7 +85,10 @@ verdicts, and the evidence (exists, age, weekly downloads, imported).
 Non-registry specs (`workspace:`, `file:`, `git+`, direct URLs) are
 `SKIPPED-NONREGISTRY` — listed separately, never flagged, never
 affecting the exit code. The JSON report carries `results`, `notes`,
-`exit_code`, `tool` and `version`.
+`exit_code`, `tool` and `version`. The SARIF log carries the same
+results, with `ruleId` set to each dep's verdicts and level `error`
+for blocking findings, `warning` for advisory verdicts and `note`
+for `OK`.
 
 Offline honesty: without `--live` and without `--registry-fixtures`,
 every registry field is reported as `unknown` — the tool never guesses

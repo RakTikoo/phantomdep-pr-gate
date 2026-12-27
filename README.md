@@ -326,7 +326,7 @@ standard ties the skill's name to its folder.
 ## Tests
 
 ```bash
-python3 run_tests.py   # 146 tests, zero deps, zero network (FakeRegistry;
+python3 run_tests.py   # 150 tests, zero deps, zero network (FakeRegistry;
                        # LiveRegistry + pypistats + crates.io parsing is
                        # tested with mocked urlopen against
                        # captured-shape payloads)
