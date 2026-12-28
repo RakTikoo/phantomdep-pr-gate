@@ -75,7 +75,7 @@ MANIFEST_EXCLUDED_DIRS = (MANIFEST_EXCLUDED_DIRS_ANY_DEPTH
                           | MANIFEST_EXCLUDED_DIRS_TOP_LEVEL)
 
 MANIFEST_NAMES = ("package.json", "requirements.txt", "pyproject.toml",
-                  "package-lock.json", "Cargo.toml")
+                  "package-lock.json", "bun.lock", "Cargo.toml")
 COMMENT_MARKER = "<!-- phantomdep-pr-gate -->"
 
 NONREGISTRY_PREFIXES = (
@@ -534,6 +534,71 @@ def parse_package_lock(text: str) -> dict[str, str]:
             for e in _parse_package_lock_entries(text).values()}
 
 
+_JSONC_COMMENT_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/|/\*'
+)
+_JSONC_TRAILING_COMMA_RE = re.compile(r'("(?:\\.|[^"\\])*")|,(\s*[}\]])')
+
+
+def _strip_jsonc(text: str) -> str:
+    """Strip JSONC comments (// and /* ... */) and trailing commas.
+
+    String literals are preserved verbatim so URLs (https://...), commas,
+    and comment-like sequences inside strings are never modified.
+    """
+    def _replace_comment(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok.startswith('"'):
+            return tok
+        if tok == "/*":
+            raise ValueError("unterminated block comment in JSONC")
+        if tok.startswith("/*"):
+            return "\n" * tok.count("\n")
+        return ""
+
+    no_comments = _JSONC_COMMENT_RE.sub(_replace_comment, text)
+    return _JSONC_TRAILING_COMMA_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else m.group(2),
+        no_comments,
+    )
+
+
+def _parse_bun_lock_entries(text: str) -> dict[str, ManifestEntry]:
+    """Direct dependencies from a Bun ``bun.lock`` (JSONC) lockfile.
+
+    Only the root workspace's declared direct dependencies
+    (``workspaces[""]``) become audit entries, matching
+    ``package-lock.json`` so transitive churn in ``packages`` never
+    manufactures findings. Non-registry specs keep their original spec
+    string so ``SKIPPED-NONREGISTRY`` treatment applies unchanged.
+    """
+    data = json.loads(_strip_jsonc(text))  # ValueError -> ManifestError upstream
+    out: dict[str, ManifestEntry] = {}
+    if not isinstance(data, dict):
+        return out
+    workspaces = data.get("workspaces")
+    if not isinstance(workspaces, dict):
+        print("note: bun.lock has no 'workspaces' section; lockfile skipped",
+              file=sys.stderr)
+        return out
+    root = workspaces.get("")
+    if not isinstance(root, dict):
+        return out
+    for section in _PKG_DEP_SECTIONS:
+        deps = root.get(section)
+        if isinstance(deps, dict):
+            for k, v in deps.items():
+                if isinstance(k, str) and k:
+                    out[k.lower()] = ManifestEntry(
+                        name=k, spec=str(v), section=section)
+    return out
+
+
+def parse_bun_lock(text: str) -> dict[str, str]:
+    return {e.name: e.spec
+            for e in _parse_bun_lock_entries(text).values()}
+
+
 def _spec_str(value) -> str:
     if isinstance(value, str):
         return value
@@ -844,6 +909,7 @@ _ENTRY_PARSERS = {
     "requirements.txt": _parse_requirements_entries,
     "pyproject.toml": _parse_pyproject_entries,
     "package-lock.json": _parse_package_lock_entries,
+    "bun.lock": _parse_bun_lock_entries,
     "Cargo.toml": _parse_cargo_entries,
 }
 PARSERS = {
@@ -851,6 +917,7 @@ PARSERS = {
     "requirements.txt": ("pypi", parse_requirements),
     "pyproject.toml": ("pypi", parse_pyproject),
     "package-lock.json": ("npm", parse_package_lock),
+    "bun.lock": ("npm", parse_bun_lock),
     "Cargo.toml": ("cargo", parse_cargo),
 }
 ECOSYSTEMS = {fname: eco for fname, (eco, _p) in PARSERS.items()}
@@ -1186,7 +1253,7 @@ def parse_diff_file(text: str) -> list[AddedDep]:
         ecosystem = ECOSYSTEMS[fname]
 
         deps: list[AddedDep] = []
-        if fname == "package-lock.json":
+        if fname in ("package-lock.json", "bun.lock"):
             # Lockfiles are read whole in the snapshot (dir/ref) modes;
             # a single diff line carries no usable context here.
             deps = []

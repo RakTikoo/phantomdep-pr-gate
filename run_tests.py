@@ -1737,5 +1737,252 @@ class CratesLiveTests(unittest.TestCase):
         self.assertIsNone(info.weekly_downloads)
 
 
+class BunLockTests(unittest.TestCase):
+    def _audit_dirs(self, base_lock: str, head_lock: str,
+                    head_files: dict[str, str] | None = None):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = os.path.join(tmp, "base")
+            hdir = os.path.join(tmp, "head")
+            os.makedirs(bdir)
+            os.makedirs(hdir)
+            with open(os.path.join(bdir, "bun.lock"), "w", encoding="utf-8") as fh:
+                fh.write(base_lock)
+            with open(os.path.join(hdir, "bun.lock"), "w", encoding="utf-8") as fh:
+                fh.write(head_lock)
+            for rel, content in (head_files or {}).items():
+                full = os.path.join(hdir, rel)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            base_m = pd.load_manifests_from_dir(bdir)
+            head_m = pd.load_manifests_from_dir(hdir)
+            added = pd.diff_manifests(base_m, head_m)
+            results = pd.audit(added, registry(), head_dir=hdir)
+            return added, results
+
+    def test_parse_bun_lock_jsonc_and_direct_only(self):
+        text = """{
+  // Bun text lockfile with comments and trailing commas
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "app",
+      /* root direct dependencies */
+      "dependencies": {
+        "react": "^18.2.0",
+        "lodash": "^4.17.21", // inline comment
+        "local-pkg": "workspace:*",
+        "git-pkg": "git+https://github.com/org/repo.git",
+      },
+      "devDependencies": {
+        "eslint": "^9.0.0",
+      },
+    },
+    "packages/sub": {
+      "dependencies": {
+        "axios": "^1.0.0",
+      },
+    },
+  },
+  "packages": {
+    "react": ["react@18.2.0", "", {}, "sha512-aaa"],
+    "lodash": ["lodash@4.17.21", "", {}, "sha512-bbb"],
+    "eslint": ["eslint@9.0.0", "", {}, "sha512-ccc"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-ddd"],
+  },
+}
+"""
+        entries = pd._parse_bun_lock_entries(text)
+        self.assertEqual(
+            set(entries),
+            {"react", "lodash", "local-pkg", "git-pkg", "eslint"},
+        )
+        self.assertEqual(entries["lodash"].section, "dependencies")
+        self.assertEqual(entries["eslint"].section, "devDependencies")
+        self.assertEqual(
+            entries["git-pkg"].spec,
+            "git+https://github.com/org/repo.git",
+        )
+        self.assertEqual(entries["local-pkg"].spec, "workspace:*")
+
+    def test_parse_bun_lock_missing_workspaces_skipped(self):
+        self.assertEqual(pd._parse_bun_lock_entries('{"lockfileVersion": 1}'), {})
+
+    def test_parse_bun_lock_invalid_jsonc_raises(self):
+        with self.assertRaises(ValueError):
+            pd._parse_bun_lock_entries('{"workspaces": /* unterminated')
+        with self.assertRaises(ValueError):
+            pd._parse_bun_lock_entries("{not valid jsonc}")
+
+    def test_diff_file_bun_lock_lines_ignored(self):
+        diff = (
+            "diff --git a/bun.lock b/bun.lock\n"
+            "--- a/bun.lock\n"
+            "+++ b/bun.lock\n"
+            "@@ -1,2 +1,3 @@\n"
+            '     "react": "^18.2.0",\n'
+            '+    "1odash": "^4.17.21",\n'
+        )
+        self.assertEqual(pd.parse_diff_file(diff), [])
+
+    def test_bun_lock_direct_dep_added_clean_ok(self):
+        base = """{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "dependencies": { "react": "^18.2.0", }, }, },
+  "packages": { "react": ["react@18.2.0", "", {}, "sha512-a"], },
+}
+"""
+        head = """{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "react": "^18.2.0",
+        "lodash": "^4.17.21",
+      },
+    },
+  },
+  "packages": {
+    "react": ["react@18.2.0", "", {}, "sha512-a"],
+    "lodash": ["lodash@4.17.21", "", {}, "sha512-b"],
+    "uid": ["uid@2.0.2", "", {}, "sha512-c"],
+  },
+}
+"""
+        added, results = self._audit_dirs(
+            base, head, {"src/index.js": "import _ from 'lodash';\n"}
+        )
+        self.assertEqual([a.name for a in added], ["lodash"])
+        self.assertEqual(added[0].manifest_path, "bun.lock")
+        self.assertEqual(results[0].verdicts, ["OK"])
+        self.assertEqual(pd.exit_code_for(results), 0)
+
+    def test_bun_lock_direct_typo_blocks(self):
+        base = """{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "dependencies": { "react": "^18.2.0", }, }, },
+  "packages": { "react": ["react@18.2.0", "", {}, "sha512-a"], },
+}
+"""
+        head = """{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "react": "^18.2.0",
+        "1odash": "^4.17.21",
+      },
+    },
+  },
+  "packages": {
+    "react": ["react@18.2.0", "", {}, "sha512-a"],
+    "1odash": ["1odash@4.17.21", "", {}, "sha512-b"],
+  },
+}
+"""
+        added, results = self._audit_dirs(base, head)
+        self.assertEqual([a.name for a in added], ["1odash"])
+        self.assertIn("NOT-FOUND", results[0].verdicts)
+        self.assertIn("SUSPECT-TYPO", results[0].verdicts)
+        self.assertEqual(pd.exit_code_for(results), 1)
+
+    def test_bun_lock_transitive_only_and_unchanged_no_findings(self):
+        base = """{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "dependencies": { "react": "^18.2.0", }, }, },
+  "packages": {
+    "react": ["react@18.2.0", "", {}, "sha512-a"],
+    "ms": ["ms@2.1.2", "", {}, "sha512-b"],
+  },
+}
+"""
+        head_transitive = """{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "dependencies": { "react": "^18.2.0", }, }, },
+  "packages": {
+    "react": ["react@18.2.0", "", {}, "sha512-a"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-b2"],
+    "lodahs": ["lodahs@0.0.1", "", {}, "sha512-c"],
+  },
+}
+"""
+        added, results = self._audit_dirs(base, head_transitive)
+        self.assertEqual(added, [])
+        self.assertEqual(results, [])
+        added_same, results_same = self._audit_dirs(base, base)
+        self.assertEqual(added_same, [])
+        self.assertEqual(results_same, [])
+
+    def test_bun_lock_nonregistry_specs_skipped(self):
+        base = """{
+  "lockfileVersion": 1,
+  "workspaces": { "": { "dependencies": { "react": "^18.2.0", }, }, },
+}
+"""
+        head = """{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "react": "^18.2.0",
+        "local-lib": "workspace:*",
+        "git-lib": "git+https://github.com/org/repo.git",
+      },
+    },
+  },
+}
+"""
+        added, results = self._audit_dirs(base, head)
+        self.assertEqual({a.name for a in added}, {"local-lib", "git-lib"})
+        for r in results:
+            self.assertEqual(r.verdicts, ["SKIPPED-NONREGISTRY"])
+        self.assertEqual(pd.exit_code_for(results), 0)
+
+    def test_bun_lock_git_ref_mode(self):
+        import subprocess
+        import tempfile
+        base = '{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"react": "^18.2.0",},},},}\n'
+        head = (
+            '{"lockfileVersion": 1, "workspaces": {"": {"dependencies": '
+            '{"react": "^18.2.0", "lodash": "^4.17.21",},},},}\n'
+        )
+        with tempfile.TemporaryDirectory() as repo:
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "test",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "test",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+            with open(os.path.join(repo, "bun.lock"), "w", encoding="utf-8") as fh:
+                fh.write(base)
+            subprocess.run(["git", "add", "bun.lock"], cwd=repo, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True, env=env)
+            base_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+            with open(os.path.join(repo, "bun.lock"), "w", encoding="utf-8") as fh:
+                fh.write(head)
+            subprocess.run(["git", "add", "bun.lock"], cwd=repo, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "-m", "head"], cwd=repo, check=True, env=env)
+            base_m = pd.load_manifests_from_ref(base_sha, repo)
+            head_m = pd.load_manifests_from_ref("HEAD", repo)
+            added = pd.diff_manifests(base_m, head_m)
+            self.assertEqual([a.name for a in added], ["lodash"])
+            self.assertEqual(added[0].manifest_path, "bun.lock")
+
+    def test_skill_md_copies_byte_identical(self):
+        with open(os.path.join(ROOT, "SKILL.md"), "rb") as fh:
+            root_bytes = fh.read()
+        for rel in (
+            os.path.join(".agents", "skills", "phantomdep-pr-gate", "SKILL.md"),
+            os.path.join(".claude", "skills", "phantomdep-pr-gate", "SKILL.md"),
+        ):
+            with open(os.path.join(ROOT, rel), "rb") as fh:
+                self.assertEqual(fh.read(), root_bytes, rel)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

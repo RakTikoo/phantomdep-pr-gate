@@ -197,6 +197,13 @@ exclusive.
   direct/transitive split and is not read (a note is printed).
   `--diff` file mode does not read lockfiles (a single diff line has
   no usable lockfile context).
+- `bun.lock` (JSONC, directory and git-ref modes): reads only the
+  root workspace's **direct** dependencies (`workspaces[""]`), with
+  the same rule as `package-lock.json` so transitive churn in
+  `packages` never manufactures findings. Non-registry specs keep the
+  existing `SKIPPED-NONREGISTRY` treatment, and verdicts and exit
+  policy match `package.json`. `--diff` file mode does not read
+  `bun.lock`.
 - `Cargo.toml`: `dependencies`, `dev-dependencies`,
   `build-dependencies`, `target.*.dependencies` (including
   `cfg(...)` targets), and `workspace.dependencies`. A renamed
