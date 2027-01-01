@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOT-FOUND, SUSPECT-TYPO — the package your PR adds does not exist — phantomdep-pr-gate by RakTikoo</title>
+<meta name="description" content="A pull request adds reqeusts to requirements.txt. The package does not exist on PyPI, it is two letters away from requests, and nothing in the code imports it. PhantomDep PR Gate audits only the dependencies a PR adds and blocks on exactly this: NOT-FOUND, SUSPECT-TYPO, exit 1. Worked example with real output.">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.55; color: #1a1a1a; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.7rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; margin-top: 2rem; }
+  code { background: #f0f0f0; padding: 0.1em 0.3em; border-radius: 3px; font-size: 0.92em; }
+  pre { background: #f6f6f6; padding: 0.8rem 1rem; border-radius: 6px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #ccc; padding: 0.35rem 0.7rem; text-align: left; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.9rem; color: #555; }
+  a { color: #0b5cad; }
+</style>
+</head>
+<body>
+
+<h1>NOT-FOUND, SUSPECT-TYPO — the package your PR adds does not exist</h1>
+
+<p>A pull request adds one line to <code>requirements.txt</code>:
+<code>reqeusts==2.31.0</code>. The name is a transposed-letter
+version of <code>requests</code> — the kind of name a person, or a
+language model, produces from memory. No package called
+<code>reqeusts</code> exists on PyPI. That is the slopsquatting
+opening: invented names get registered by attackers precisely
+because they look right in review. And in this PR nothing imports
+the name either, so the dependency is a phantom twice over —
+declared, but neither real nor used.</p>
+
+<p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">PhantomDep
+PR Gate</a> audits only the dependencies a pull request adds, and
+checks each one for existence, age, downloads, typo distance to a
+popular package, and whether the code actually imports it. This
+page runs it on the repository's own fixture for this failure.</p>
+
+<h2>Install</h2>
+
+<pre><code>pip install phantomdep-pr-gate</code></pre>
+
+<p>Or use it as a GitHub Action with no install at all:
+<code>uses: RakTikoo/phantomdep-pr-gate@v0.3.3</code>. The CLI is
+zero-dependency, stdlib-only.</p>
+
+<h2>The audit, on the shipped fixture</h2>
+
+<p><code>fixtures/02-typo-pypi</code> is the scenario above: the
+base tree has <code>flask==3.0.0</code>; the head tree adds
+<code>reqeusts==2.31.0</code>, and its <code>app.py</code> imports
+only <code>flask</code>. Run offline, against the registry data the
+repository ships for its tests:</p>
+
+<pre><code>$ phantomdep --base-dir fixtures/02-typo-pypi/base \
+    --head-dir fixtures/02-typo-pypi/head \
+    --registry-fixtures tests/fixtures/registry \
+    --comment-out comment.md
+PhantomDep: 1 added dep(s) audited, 0 non-registry dep(s) skipped, 0 not audited (cap).
+- reqeusts (pypi, requirements.txt, section: requirements): NOT-FOUND, SUSPECT-TYPO, UNUSED | exists=False age=unknown weekly_downloads=unknown imported=False | typo-of: requests (distance 2)
+Exit policy: 1 only if any NOT-FOUND or blocking SUSPECT-TYPO; NEWBORN/LOW-DOWNLOADS/UNUSED/TYPO-LOOKALIKE are warnings (exit 0).</code></pre>
+
+<p>The command exits 1. The PR comment it writes says the same
+thing in the form a reviewer sees:</p>
+
+<pre><code>## 👻 PhantomDep PR Gate
+
+| Package | Ecosystem | Manifest | Section | Verdict | Age | Weekly downloads | Imported? |
+|---|---|---|---|---|---|---|---|
+| `reqeusts` | pypi | `requirements.txt` | requirements | NOT-FOUND, SUSPECT-TYPO, UNUSED (close to `requests`)| unknown | unknown | False |
+
+**Blocking:** reqeusts — NOT-FOUND or blocking SUSPECT-TYPO. Do not merge until resolved.
+
+_PhantomDep audits only deps added by this PR. Existence checks are not unique to this tool (see pkgguard-cli / Socket); its delta is diff-scoping + import-usage + this one review comment. Download counts are "unknown" where no API provides them (PyPI counts in --live mode come from pypistats; crates.io counts are summed from its per-day download series)._</code></pre>
+
+<p>Only the added line was audited. <code>flask</code>, present in
+both trees, is not re-audited; a version bump or a removal in the
+same PR would be ignored the same way. The same scenario ran live
+against a real repository during development — the comment above
+is the fixture twin of the one posted on
+<a href="https://github.com/RakTikoo/phantomdep-dogfood/pull/2">RakTikoo/phantomdep-dogfood
+PR #2</a>, whose check went red and stayed unmergeable until the
+name was fixed.</p>
+
+<h2>Honest limits</h2>
+
+<p>Blocking is deliberately narrow: only a NOT-FOUND, or a
+SUSPECT-TYPO with strong evidence, exits 1. A package that is
+merely new (NEWBORN), little-downloaded, or declared-but-unused
+warns and exits 0 — and established lookalikes such as
+<code>preact</code>, <code>ms</code> and <code>black</code> get the
+warning TYPO-LOOKALIKE, never a block. Where a registry provides no
+number, the tool prints <code>unknown</code> and never fabricates
+one: PyPI download counts exist only in <code>--live</code> mode
+(via pypistats), and an unknown import alias for a hyphenated PyPI
+name is reported as <code>imported=unknown</code>, never as a false
+UNUSED. The core check is not unique, and the README says so:
+pkgguard-cli vets names pre-install and Socket analyses PR
+dependencies with deeper behavioural analysis. PhantomDep's delta
+is only the PR-diff workflow — diff-scoping, import usage, and one
+review comment. The full limits list is in the
+<a href="https://github.com/RakTikoo/phantomdep-pr-gate">repository
+README</a>; the numbers behind this page are on the
+<a href="numbers.html">measured results</a> page.</p>
+
+<footer>
+  <p><a href="https://github.com/RakTikoo/phantomdep-pr-gate">phantomdep-pr-gate by RakTikoo</a> — free and open source (MIT)</p>
+</footer>
+
+</body>
+</html>
