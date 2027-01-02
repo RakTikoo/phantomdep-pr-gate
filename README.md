@@ -82,6 +82,8 @@ The clean counterpart —
 and a green check; a later version-bump commit updated that same
 comment in place rather than posting a second one.
 
+**Web page:** https://raktikoo.github.io/tools/phantomdep-pr-gate/
+
 ## Install
 
 Three ways in — pick one:
